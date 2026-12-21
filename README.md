@@ -28,7 +28,13 @@ go build -o maintenance-bot .
 GITHUB_TOKEN=github_pat_xxx ./maintenance-bot run --repo trim21/transmission-rpc --pr 689
 ```
 
-省略 `--pr` 会重扫该仓库所有 open PR。详见[部署与运维文档](docs/operator-guide.md#cli-模式使用个人-github-token)。
+省略 `--pr` 会重扫该仓库所有 open PR。也可以把旧 `.github/mergify.yml` 自动迁移成 `.github/maintenance-bot.yml` 并创建 PR：
+
+```sh
+GITHUB_TOKEN=github_pat_xxx ./maintenance-bot migrate --repo trim21/transmission-rpc
+```
+
+加 `--dry-run` 只打印转换结果。详见[部署与运维文档](docs/operator-guide.md#cli-模式使用个人-github-token)。
 
 ## 开发
 

@@ -123,6 +123,23 @@ GITHUB_TOKEN=github_pat_xxx ./maintenance-bot run --repo owner/repo --pr 123
 - token 权限需要与 GitHub App 等价：读取 contents、读写 pull requests、读写 issues（label）、读取/写入 checks（创建 Summary check run）和读取 commit statuses。经典 token 需要 `repo` scope，细粒度 token 需要相应仓库权限；
 - CLI 模式只运行当前这次处理（例如某条 PR 的规则评估、label 操作、入队/合并）；CI 变化后的后续合并可以再次执行同一条命令或配合外部调度。
 
+### 从 `.github/mergify.yml` 自动迁移
+
+使用个人 token 可以把现有仓库的 `.github/mergify.yml` 转换成 `.github/maintenance-bot.yml`，并创建迁移 PR：
+
+```sh
+GITHUB_TOKEN=github_pat_xxx ./maintenance-bot migrate --repo owner/repo
+```
+
+- `--repo owner/repo`：必填，目标仓库；
+- `--branch`：迁移 PR 使用的分支名，默认 `maintenance-bot/migrate-config`；
+- `--dry-run`：只在标准输出打印转换后的 YAML，不创建分支和 PR；
+- 转换器支持现有 Mergify 的常见条件/action 语法（`=`、`!=`、`>`/`>=`/`<`/`<=`、`*=`、`~=`、`-` 取反、`and`/`or`/`not`、`#` 计数属性、label/merge/queue/backport action）；
+- 转换后的内容会在创建 PR 前用新的配置解析器校验；校验不通过时命令会失败并报告错误；
+- 如果目标仓库默认分支已经存在 `.github/maintenance-bot.yml` 或迁移分支已存在，命令会报错退出。
+
+Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yml` 时还会自动创建 `Configuration` check run 校验新配置的合法性（需要 Checks 权限为 Read and write）；校验会检查完整的配置 schema 和条件语法，而不仅仅是 YAML 是否合法。
+
 ## 4. 数据库
 
 启动时自动建表（SQLite 和 PostgreSQL 通用）：

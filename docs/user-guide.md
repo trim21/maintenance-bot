@@ -59,6 +59,16 @@ pull_request_rules:
 
 可以在 PR 的 Checks 列表中打开 `Summary` 的 Details 查看为什么某条规则没有生效。
 
+### 配置文件校验（Configuration Check）
+
+如果 PR 修改了 `.github/maintenance-bot.yml`（包括新增、修改或删除该文件），Bot 会对 PR head 上的新配置文件运行完整的配置解析和 schema 校验，并在该 PR 上创建名为 `Configuration` 的 check run：
+
+- 配置合法：conclusion 为 `success`；
+- 配置不合法（YAML 语法错误、未知字段/action、条件语法错误、超过大小/规则数/条件数限制等）：conclusion 为 `failure`，详情页会显示解析错误信息；
+- 配置文件被删除：conclusion 为 `neutral`。
+
+该检查使用与 Bot 运行时相同的配置解析器，因此只检查 YAML 是否合法并不够，还必须符合 maintenance-bot 的配置语法。
+
 ## 条件语法
 
 `conditions` 是列表，列表内所有条件隐式 AND。复杂逻辑用 YAML map 表示：

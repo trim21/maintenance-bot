@@ -15,10 +15,18 @@ internal/
     config_test.go         配置解析测试
   bot/                     GitHub 集成与运行逻辑
     config.go              环境变量配置
-    github.go              REST/GraphQL 拉取 PRState、label、merge、update branch
+    github.go              REST/GraphQL 拉取 PRState、label、merge、update branch、Summary/Configuration check run
     engine.go              规则执行、label/merge/queue 状态机、rescan
     server.go              HTTP 路由、webhook 验签/去重、Dispatcher
+    token.go               CLI 模式 token 客户端
+    cli.go                 CLI 参数解析
+    migrate.go             `migrate` 子命令：读取旧配置、创建迁移 PR
     server_test.go         webhook/worker/页面测试
+    migrate_test.go        迁移 CLI 与 PR 创建测试
+    config_check_test.go   配置校验 check run 测试
+  migrate/                 旧 `.github/mergify.yml` 到新配置的转换器
+    migrate.go             旧语法解析、字段/条件/action 映射、转换结果校验
+    migrate_test.go        转换器测试
   store/                   数据库层（SQLite / PostgreSQL）
     store.go               schema、repo、queue、delivery 操作
     store_test.go          存储测试
@@ -45,6 +53,7 @@ internal/
      - 重新拉取 PR 最新状态；
      - 构建 `PRState`；
      - 求值所有规则（`rules.EvaluateRules` 生成结果树）；
+     - 如果 PR 修改了 `.github/maintenance-bot.yml`，用 `rules.ParseConfig` 校验 head 上的新配置文件并创建 `Configuration` check run；
      - 创建/更新名为 `Summary` 的 check run，把每条规则和每个条件的匹配情况写进 check 详情页；
      - 执行 label action；
      - 入队 queue 或直接 merge；
@@ -67,6 +76,18 @@ maintenance-bot run --repo owner/name --pr 123
 - `Engine` 在有 `tokenClient` 时直接复用该客户端，不创建 installation token；
 - CLI 逻辑位于 `main.go` 的 `runCLI`，参数解析在 `internal/bot/cli.go`；
 - 仓库信息通过 `Repositories.Get` 获取默认分支后写入 `repos` 表，然后调用 `Engine.ProcessPR` 或 `Engine.Rescan`。
+
+### 迁移子命令
+
+`main.go` 支持 `migrate` 子命令，用个人 GitHub token 将默认分支上的 `.github/mergify.yml` 转换为 `.github/maintenance-bot.yml` 并创建 PR：
+
+```sh
+maintenance-bot migrate --repo owner/name [--branch maintenance-bot/migrate-config] [--dry-run]
+```
+
+- `internal/migrate/migrate.go` 定义旧配置结构（yaml KnownFields 严格解析），把旧字段、运算符、逻辑组合和 action 映射成新配置结构，输出前调用 `rules.ParseConfig` 校验；
+- `internal/bot/migrate.go` 负责检查目标文件/分支是否已存在、读取旧配置、创建迁移分支、提交新配置文件并创建 PR；`--dry-run` 只返回转换结果；
+- 测试覆盖典型配置、正则/锚点转换、未知字段/action 报错、dry-run 以及创建 PR 的 GitHub API 调用流程。
 
 ## 规则引擎（`internal/rules`）
 
@@ -104,7 +125,7 @@ type Condition interface {
 - `fetchPRState`：
   - 获取 PR 详情；`Mergeable == nil` 时等待 500ms 重试一次；
   - `CompareCommits(baseSHA, headSHA)` 得到 `BehindBy` 作为 `CommitsBehind`；
-  - `ListReviews` 按用户取最新非 `COMMENTED` 状态统计批准数 / request changes 数；
+  - `ListReviews` 按用户取最新非 `COMMENTED` 状态，得到批准者列表 `ApprovedBy` 和 request changes 者列表 `ChangesRequestedBy`；计数条件直接比较列表长度；
   - `ListCheckRunsForRef`（分页上限）取每个 name 最新 ID 的 check run；再合并 `ListStatuses`（每个 context 最新一条）；
   - 配置需要时通过 GitHub GraphQL 查询 `reviewThreads` 未解决数量（分页上限）。
 
@@ -138,9 +159,10 @@ go vet ./...
 golangci-lint run
 ```
 
-- `internal/rules` 是规则引擎的核心测试覆盖区域（当前约 90%），覆盖运算符、嵌套逻辑、glob/正则、check 状态、时间条件、配置校验和限制；
-- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队、Dispatcher 去重/rerun、首页与 setup 页面；
-- `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery 读写。
+- `internal/rules` 是规则引擎的核心测试覆盖区域（当前约 90%），覆盖运算符、嵌套逻辑、glob/正则、check 状态、列表/计数条件、时间条件、配置校验和限制（`ParseConfig` 使用 yaml KnownFields 严格解析，未知字段/action 会报错）；
+- `internal/migrate` 测试旧配置转换、锚点/正则/取反、转换结果通过 `rules.ParseConfig` 校验以及错误情况；
+- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队、Dispatcher 去重/rerun、首页与 setup 页面、配置缓存、配置校验 check run 和迁移 PR 创建；
+- `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery/config cache 读写。
 
 ## 修改指南
 
