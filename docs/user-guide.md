@@ -36,9 +36,9 @@ pull_request_rules:
   - name: automatic merge
     conditions:
       - base == master
-      - "#commits-behind == 0"
+      - commits-behind == 0
       - or:
-          - "#approved-reviews-by >= 1"
+          - approved-count >= 1
           - label == ci:auto-merge
       - not:
           and:
@@ -67,7 +67,7 @@ pull_request_rules:
 conditions:
   - base == master
   - or:
-      - "#approved-reviews-by >= 1"
+      - approved-count >= 1
       - label == ci:auto-merge
   - not:
       and:
@@ -98,10 +98,12 @@ conditions:
 | `base`、`head`、`author`、`title` | PR 字符串字段 |
 | `label` | PR 是否带某标签；`==`/`!=` 判断存在性；`=~`/`=*` 匹配任意标签名 |
 | `conflict`、`draft`、`merged`、`closed` | 布尔条件，直接写字段名；取反用 `not` |
-| `#commits-behind` | head 落后 base 的提交数 |
-| `#approved-reviews-by` | 当前批准 review 的作者数 |
-| `#changes-requested-reviews-by` | 当前 request changes review 的作者数 |
-| `#review-threads-unresolved` | 未解决的 review thread 数（通过 GraphQL 查询） |
+| `commits-behind` | head 落后 base 的提交数 |
+| `approved-by` | 当前批准 review 的用户名列表；`==`/`!=` 判断成员，`=~`/`=*` 匹配任意成员 |
+| `approved-count` | 当前批准 review 的用户数 |
+| `changes-requested-by` | 当前 request changes review 的用户名列表；支持 `==`/`!=`/`=~`/`=*` |
+| `changes-requested-count` | 当前 request changes review 的用户数 |
+| `review-threads-unresolved` | 未解决的 review thread 数（通过 GraphQL 查询） |
 | `created-at` | 相对创建时间，如 `created-at > 24h ago` 表示 PR 年龄超过 24 小时；支持 `d`/`h`/`m`/`s` 和 `HH:MM[:SS]` |
 | `check-success` / `check-failure` / `check-neutral` / `check-skipped` / `check-pending` | 指定 check run 或 commit status 的最新状态 |
 
@@ -151,7 +153,7 @@ actions:
     method: squash   # merge / squash / rebase，默认 merge
 ```
 
-条件匹配、PR 可合并（非 conflict、GitHub `mergeable == true`）时直接调用合并 API。由于没有经过队列，条件里通常应包含 `#commits-behind == 0`。
+条件匹配、PR 可合并（非 conflict、GitHub `mergeable == true`）时直接调用合并 API。由于没有经过队列，条件里通常应包含 `commits-behind == 0`。
 
 ### `queue`
 
@@ -170,7 +172,7 @@ pull_request_rules:
   - name: automatic merge
     conditions:
       - base == master
-      - "#approved-reviews-by >= 1"
+      - approved-count >= 1
       - check-success == ci-checks
     actions:
       queue:
@@ -183,7 +185,7 @@ pull_request_rules:
 - 规则匹配后 PR 入队，并加上 `queued_label`、移除 `dequeued_label`；
 - 队头处理流程：
   1. 若 PR 与 base 冲突，出队；
-  2. 若 `#commits-behind > 0`，调用 GitHub update-branch 把 base 合并进 head，等待新 head 的 CI；
+  2. 若 `commits-behind > 0`，调用 GitHub update-branch 把 base 合并进 head，等待新 head 的 CI；
   3. 规则条件重新满足且 PR mergeable 时，按 `merge_method` 合并，继续处理下一个 PR；
   4. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等；如果 check 失败或条件确定不满足，出队并处理下一个；
 - 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`。
@@ -238,9 +240,9 @@ pull_request_rules:
   - name: automatic squash merge
     conditions:
       - base == master
-      - "#commits-behind == 0"
+      - commits-behind == 0
       - or:
-          - "#approved-reviews-by >= 1"
+          - approved-count >= 1
           - label == ci:auto-merge
       - check-success == lint
       - check-success == test

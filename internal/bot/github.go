@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -94,12 +95,12 @@ func fetchPRState(ctx context.Context, rest *github.Client, v4 *githubv4.Client,
 	}
 	state.CommitsBehind = commitsBehind
 
-	approved, changesRequested, err := fetchReviewCounts(ctx, rest, owner, repo, number)
+	approvedBy, changesRequestedBy, err := fetchReviewers(ctx, rest, owner, repo, number)
 	if err != nil {
 		return nil, nil, err
 	}
-	state.ApprovedReviews = approved
-	state.ChangesRequestedReviews = changesRequested
+	state.ApprovedBy = approvedBy
+	state.ChangesRequestedBy = changesRequestedBy
 
 	checks, err := fetchChecks(ctx, rest, owner, repo, pr.GetHead().GetSHA())
 	if err != nil {
@@ -130,13 +131,13 @@ func fetchCommitsBehind(ctx context.Context, rest *github.Client, owner, repo st
 	return cmp.GetBehindBy(), nil
 }
 
-func fetchReviewCounts(ctx context.Context, rest *github.Client, owner, repo string, number int) (approved, changesRequested int, err error) {
+func fetchReviewers(ctx context.Context, rest *github.Client, owner, repo string, number int) (approved, changesRequested []string, err error) {
 	latest := make(map[string]string)
 	opts := &github.ListOptions{PerPage: 100}
 	for page := 0; page < 10; page++ {
 		reviews, resp, err := rest.PullRequests.ListReviews(ctx, owner, repo, number, opts)
 		if err != nil {
-			return 0, 0, fmt.Errorf("list reviews %s/%s#%d: %w", owner, repo, number, err)
+			return nil, nil, fmt.Errorf("list reviews %s/%s#%d: %w", owner, repo, number, err)
 		}
 		for _, review := range reviews {
 			login := review.GetUser().GetLogin()
@@ -158,14 +159,16 @@ func fetchReviewCounts(ctx context.Context, rest *github.Client, owner, repo str
 		}
 		opts.Page = resp.NextPage
 	}
-	for _, st := range latest {
-		switch st {
+	for login, reviewState := range latest {
+		switch reviewState {
 		case "APPROVED":
-			approved++
+			approved = append(approved, login)
 		case "CHANGES_REQUESTED":
-			changesRequested++
+			changesRequested = append(changesRequested, login)
 		}
 	}
+	sort.Strings(approved)
+	sort.Strings(changesRequested)
 	return approved, changesRequested, nil
 }
 

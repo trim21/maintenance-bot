@@ -30,12 +30,12 @@ type PRState struct {
 	CreatedAt  time.Time
 	Now        time.Time
 
-	Conflict                bool
-	CommitsBehind           int
-	ApprovedReviews         int
-	ChangesRequestedReviews int
-	UnresolvedThreads       int
-	Checks                  map[string]CheckState
+	Conflict           bool
+	CommitsBehind      int
+	ApprovedBy         []string
+	ChangesRequestedBy []string
+	UnresolvedThreads  int
+	Checks             map[string]CheckState
 }
 
 func (s *PRState) checkState(name string) CheckState {

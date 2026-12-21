@@ -24,18 +24,18 @@ func mustParseConditions(t *testing.T, y string) Condition {
 func testPRState() *PRState {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	return &PRState{
-		Title:                   "Fix [WIP] thing",
-		BaseBranch:              "master",
-		HeadBranch:              "renovate/lockfile-maintenance-foo",
-		Author:                  "renovate[bot]",
-		Labels:                  map[string]bool{"ci:auto-merge": true, "dependencies": true},
-		Draft:                   false,
-		CreatedAt:               now.Add(-25 * time.Hour),
-		Now:                     now,
-		CommitsBehind:           0,
-		ApprovedReviews:         1,
-		ChangesRequestedReviews: 0,
-		UnresolvedThreads:       0,
+		Title:              "Fix [WIP] thing",
+		BaseBranch:         "master",
+		HeadBranch:         "renovate/lockfile-maintenance-foo",
+		Author:             "renovate[bot]",
+		Labels:             map[string]bool{"ci:auto-merge": true, "dependencies": true},
+		Draft:              false,
+		CreatedAt:          now.Add(-25 * time.Hour),
+		Now:                now,
+		CommitsBehind:      0,
+		ApprovedBy:         []string{"alice"},
+		ChangesRequestedBy: nil,
+		UnresolvedThreads:  0,
 		Checks: map[string]CheckState{
 			"lint":    CheckSuccess,
 			"test":    CheckFailure,
@@ -57,11 +57,18 @@ func TestConditionEvaluation(t *testing.T) {
 		{name: "eq string quoted", conditions: `- base == "master"`, want: true},
 		{name: "neq string", conditions: "- base != main", want: true},
 		{name: "eq false", conditions: "- base == main", want: false},
-		{name: "count eq", conditions: "- '#commits-behind == 0'", want: true},
-		{name: "count gte", conditions: "- '#approved-reviews-by >= 1'", want: true},
-		{name: "count gt false", conditions: "- '#approved-reviews-by > 1'", want: false},
-		{name: "count lt", conditions: "- '#changes-requested-reviews-by < 1'", want: true},
-		{name: "count lte", conditions: "- '#review-threads-unresolved <= 0'", want: true},
+		{name: "count eq", conditions: "- commits-behind == 0", want: true},
+		{name: "count gte", conditions: "- approved-count >= 1", want: true},
+		{name: "count gt false", conditions: "- approved-count > 1", want: false},
+		{name: "count lt", conditions: "- changes-requested-count < 1", want: true},
+		{name: "count lte", conditions: "- review-threads-unresolved <= 0", want: true},
+		{name: "approved-by membership", conditions: "- approved-by == alice", want: true},
+		{name: "approved-by membership false", conditions: "- approved-by == bob", want: false},
+		{name: "approved-by not member", conditions: "- approved-by != bob", want: true},
+		{name: "approved-by regex", conditions: `- approved-by =~ "ali.*"`, want: true},
+		{name: "approved-by glob", conditions: "- approved-by =* a*", want: true},
+		{name: "changes-requested-by empty neq", conditions: "- changes-requested-by != alice", want: true},
+		{name: "changes-requested-by empty eq", conditions: "- changes-requested-by == alice", want: false},
 		{name: "created at older", conditions: "- created-at > 24h ago", want: true},
 		{name: "created at duration colon", conditions: "- created-at <= 48:00 ago", want: true},
 		{name: "created at younger false", conditions: "- created-at < 24h ago", want: false},
@@ -100,14 +107,14 @@ func TestConditionEvaluation(t *testing.T) {
 		{
 			name: "or condition",
 			conditions: `- or:
-    - "#approved-reviews-by >= 2"
+    - approved-count >= 2
     - label == ci:auto-merge`,
 			want: true,
 		},
 		{
 			name: "or false",
 			conditions: `- or:
-    - "#approved-reviews-by >= 2"
+    - approved-count >= 2
     - label == missing`,
 			want: false,
 		},
@@ -162,11 +169,13 @@ func TestConditionParseErrors(t *testing.T) {
 		"- base=master",
 		"- head*=renovate/*",
 		"- -conflict",
-		"- '#approved-reviews-by =~ 1'",
+		"- approved-count =~ 1",
 		"- created-at > 24h",
 		"- created-at > hh ago",
 		"- created-at =~ 24h ago",
-		"- '#approved-reviews-by >= abc'",
+		"- approved-count >= abc",
+		"- '#approved-reviews-by >= 1'",
+		"- approved-by >= 1",
 		"- unknown == 1",
 		"- base =~ [",
 		"- ''",
@@ -286,7 +295,7 @@ func TestDurationParsing(t *testing.T) {
 func TestConditionStringFormatting(t *testing.T) {
 	cond := mustParseConditions(t, `- base == master
 - or:
-    - "#approved-reviews-by >= 1"
+    - approved-count >= 1
     - not: draft`)
 	s := cond.String()
 	if !strings.Contains(s, "base==") && !strings.Contains(s, "base==master") {

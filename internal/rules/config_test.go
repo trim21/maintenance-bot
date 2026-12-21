@@ -44,15 +44,15 @@ pull_request_rules:
   - name: automatic merge
     conditions:
       - base == master
-      - "#commits-behind == 0"
+      - commits-behind == 0
       - or:
-          - "#approved-reviews-by >= 1"
+          - approved-count >= 1
           - label == ci:auto-merge
       - not:
           and:
             - head =* renovate/lockfile-maintenance-*
             - created-at > 24h ago
-      - "#review-threads-unresolved == 0"
+      - review-threads-unresolved == 0
       - check-success == lint
       - check-success == test
     actions:
@@ -353,7 +353,7 @@ func TestEvaluateRulesAndRenderSummary(t *testing.T) {
 		"- [x] `conflict`",
 		"- [x] any of:",
 		"- [x] `base == master`",
-		"- [x] `#commits-behind == 0`",
+		"- [x] `commits-behind == 0`",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)

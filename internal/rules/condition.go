@@ -106,14 +106,18 @@ type comparisonCondition struct {
 
 func (c *comparisonCondition) Evaluate(st *PRState) bool {
 	switch c.field {
-	case "#commits-behind":
+	case "commits-behind":
 		return compareInt(int64(st.CommitsBehind), c.op, c.intValue)
-	case "#approved-reviews-by":
-		return compareInt(int64(st.ApprovedReviews), c.op, c.intValue)
-	case "#changes-requested-reviews-by":
-		return compareInt(int64(st.ChangesRequestedReviews), c.op, c.intValue)
-	case "#review-threads-unresolved":
+	case "approved-count":
+		return compareInt(int64(len(st.ApprovedBy)), c.op, c.intValue)
+	case "changes-requested-count":
+		return compareInt(int64(len(st.ChangesRequestedBy)), c.op, c.intValue)
+	case "review-threads-unresolved":
 		return compareInt(int64(st.UnresolvedThreads), c.op, c.intValue)
+	case "approved-by":
+		return matchList(st.ApprovedBy, c.op, c.value, c.regex)
+	case "changes-requested-by":
+		return matchList(st.ChangesRequestedBy, c.op, c.value, c.regex)
 	case "created-at":
 		now := st.Now
 		if now.IsZero() {
@@ -186,6 +190,33 @@ func compareDuration(age time.Duration, op string, want time.Duration) bool {
 		return age < want
 	case "<=":
 		return age <= want
+	}
+	return false
+}
+
+func matchList(values []string, op, want string, re *regexp.Regexp) bool {
+	switch op {
+	case "==":
+		for _, v := range values {
+			if v == want {
+				return true
+			}
+		}
+		return false
+	case "!=":
+		for _, v := range values {
+			if v == want {
+				return false
+			}
+		}
+		return true
+	case "=~", "=*":
+		for _, v := range values {
+			if re != nil && re.MatchString(v) {
+				return true
+			}
+		}
+		return false
 	}
 	return false
 }
@@ -319,7 +350,7 @@ func parseComposite(key string, val any, depth int) (Condition, error) {
 }
 
 var (
-	leafConditionRegexp = regexp.MustCompile(`^([#A-Za-z][A-Za-z0-9_#-]*)\s*(==|!=|>=|<=|=~|!~|=\*|!\*|>|<)\s*(.+)$`)
+	leafConditionRegexp = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9-]*)\s*(==|!=|>=|<=|=~|!~|=\*|!\*|>|<)\s*(.+)$`)
 )
 
 func parseConditionString(raw string, depth int) (Condition, error) {
@@ -368,7 +399,7 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 	var err error
 
 	switch field {
-	case "#commits-behind", "#approved-reviews-by", "#changes-requested-reviews-by", "#review-threads-unresolved":
+	case "commits-behind", "approved-count", "changes-requested-count", "review-threads-unresolved":
 		if op != "==" && op != "!=" && op != ">" && op != ">=" && op != "<" && op != "<=" {
 			return nil, fmt.Errorf("condition %q: numeric operator %q is not supported", raw, op)
 		}
@@ -378,6 +409,20 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 			return nil, fmt.Errorf("condition %q: invalid integer %q", raw, value)
 		}
 		cond = &comparisonCondition{field: field, op: op, value: value, intValue: n}
+	case "approved-by", "changes-requested-by":
+		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
+			return nil, fmt.Errorf("condition %q: invalid list operator %q", raw, op)
+		}
+		c := &comparisonCondition{field: field, op: op, value: value}
+		if op == "=~" || op == "=*" {
+			var re *regexp.Regexp
+			re, err = compilePattern(op, value)
+			if err != nil {
+				return nil, fmt.Errorf("condition %q: %w", raw, err)
+			}
+			c.regex = re
+		}
+		cond = c
 	case "created-at":
 		if !strings.HasSuffix(value, " ago") {
 			return nil, fmt.Errorf("condition %q: created-at only supports '<duration> ago'", raw)
@@ -580,7 +625,7 @@ func usesReviewThreads(c Condition) bool {
 	case *NotCondition:
 		return usesReviewThreads(v.Child)
 	case *comparisonCondition:
-		return v.field == "#review-threads-unresolved"
+		return v.field == "review-threads-unresolved"
 	}
 	return false
 }
