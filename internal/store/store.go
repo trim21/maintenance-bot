@@ -1,0 +1,246 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	_ "github.com/lib/pq"
+	_ "modernc.org/sqlite"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type Store struct {
+	db     *sqlx.DB
+	driver string
+}
+
+type Repo struct {
+	FullName       string `db:"repo"`
+	Owner          string `db:"owner"`
+	Name           string `db:"name"`
+	InstallationID int64  `db:"installation_id"`
+	DefaultBranch  string `db:"default_branch"`
+	UpdatedAt      int64  `db:"updated_at"`
+}
+
+type QueueEntry struct {
+	Repo       string `db:"repo"`
+	QueueName  string `db:"queue_name"`
+	PRNumber   int    `db:"pr_number"`
+	EnqueuedAt int64  `db:"enqueued_at"`
+}
+
+func Open(dsn string) (*Store, error) {
+	if dsn == "" {
+		dsn = "data/rules.db"
+	}
+	driver := "sqlite"
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		driver = "postgres"
+	} else {
+		dsn = strings.TrimPrefix(dsn, "sqlite://")
+		dsn = strings.TrimPrefix(dsn, "file:")
+		if dsn != ":memory:" && !strings.HasPrefix(dsn, "file::memory:") {
+			if dir := filepath.Dir(dsn); dir != "." && dir != "" {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					return nil, fmt.Errorf("create database directory: %w", err)
+				}
+			}
+			dsn = "file:" + dsn + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+		}
+	}
+
+	db, err := sqlx.Open(driver, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open %s database: %w", driver, err)
+	}
+	if driver == "sqlite" {
+		db.SetMaxOpenConns(1)
+	} else {
+		db.SetMaxOpenConns(10)
+	}
+	s := &Store{db: db, driver: driver}
+	if err := s.ensureSchema(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) rebind(query string) string {
+	if s.driver == "postgres" {
+		return sqlx.Rebind(sqlx.DOLLAR, query)
+	}
+	return query
+}
+
+func (s *Store) ensureSchema(ctx context.Context) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS deliveries (
+			delivery_id TEXT PRIMARY KEY,
+			created_at BIGINT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS repos (
+			repo TEXT PRIMARY KEY,
+			owner TEXT NOT NULL,
+			name TEXT NOT NULL,
+			installation_id BIGINT NOT NULL,
+			default_branch TEXT NOT NULL,
+			updated_at BIGINT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS queue_entries (
+			repo TEXT NOT NULL,
+			queue_name TEXT NOT NULL,
+			pr_number BIGINT NOT NULL,
+			enqueued_at BIGINT NOT NULL,
+			PRIMARY KEY (repo, queue_name, pr_number)
+		)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("create schema: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) MarkDelivery(ctx context.Context, id string) (bool, error) {
+	if id == "" {
+		return true, nil
+	}
+	res, err := s.db.ExecContext(ctx, s.rebind(
+		`INSERT INTO deliveries (delivery_id, created_at) VALUES (?, ?) ON CONFLICT (delivery_id) DO NOTHING`,
+	), id, time.Now().Unix())
+	if err != nil {
+		return false, fmt.Errorf("insert delivery: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("delivery rows affected: %w", err)
+	}
+	return n > 0, nil
+}
+
+func (s *Store) CleanupDeliveries(ctx context.Context, olderThan time.Duration) error {
+	cutoff := time.Now().Add(-olderThan).Unix()
+	_, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM deliveries WHERE created_at < ?`), cutoff)
+	return err
+}
+
+func (s *Store) UpsertRepo(ctx context.Context, r Repo) error {
+	if r.FullName == "" || r.Owner == "" || r.Name == "" {
+		return fmt.Errorf("invalid repo %+v", r)
+	}
+	if r.DefaultBranch == "" {
+		r.DefaultBranch = "master"
+	}
+	r.UpdatedAt = time.Now().Unix()
+	_, err := s.db.ExecContext(ctx, s.rebind(
+		`INSERT INTO repos (repo, owner, name, installation_id, default_branch, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (repo) DO UPDATE SET
+		   owner = excluded.owner,
+		   name = excluded.name,
+		   installation_id = excluded.installation_id,
+		   default_branch = excluded.default_branch,
+		   updated_at = excluded.updated_at`,
+	), r.FullName, r.Owner, r.Name, r.InstallationID, r.DefaultBranch, r.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert repo: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) GetRepo(ctx context.Context, fullName string) (*Repo, error) {
+	var r Repo
+	err := s.db.GetContext(ctx, &r, s.rebind(`SELECT repo, owner, name, installation_id, default_branch, updated_at FROM repos WHERE repo = ?`), fullName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get repo: %w", err)
+	}
+	return &r, nil
+}
+
+func (s *Store) ListRepos(ctx context.Context) ([]Repo, error) {
+	var repos []Repo
+	err := s.db.SelectContext(ctx, &repos, `SELECT repo, owner, name, installation_id, default_branch, updated_at FROM repos`)
+	if err != nil {
+		return nil, fmt.Errorf("list repos: %w", err)
+	}
+	return repos, nil
+}
+
+func (s *Store) Enqueue(ctx context.Context, repo, queue string, pr int, at time.Time) (bool, error) {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	res, err := s.db.ExecContext(ctx, s.rebind(
+		`INSERT INTO queue_entries (repo, queue_name, pr_number, enqueued_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (repo, queue_name, pr_number) DO NOTHING`,
+	), repo, queue, pr, at.UnixNano())
+	if err != nil {
+		return false, fmt.Errorf("enqueue: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *Store) Dequeue(ctx context.Context, repo, queue string, pr int) error {
+	_, err := s.db.ExecContext(ctx, s.rebind(
+		`DELETE FROM queue_entries WHERE repo = ? AND queue_name = ? AND pr_number = ?`,
+	), repo, queue, pr)
+	if err != nil {
+		return fmt.Errorf("dequeue: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) RemovePR(ctx context.Context, repo string, pr int) error {
+	_, err := s.db.ExecContext(ctx, s.rebind(
+		`DELETE FROM queue_entries WHERE repo = ? AND pr_number = ?`,
+	), repo, pr)
+	if err != nil {
+		return fmt.Errorf("remove PR from queues: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ListQueueEntries(ctx context.Context, repo, queue string) ([]QueueEntry, error) {
+	var entries []QueueEntry
+	err := s.db.SelectContext(ctx, &entries, s.rebind(
+		`SELECT repo, queue_name, pr_number, enqueued_at FROM queue_entries
+		 WHERE repo = ? AND queue_name = ? ORDER BY enqueued_at ASC, pr_number ASC`,
+	), repo, queue)
+	if err != nil {
+		return nil, fmt.Errorf("list queue entries: %w", err)
+	}
+	return entries, nil
+}
+
+func (s *Store) ListQueueNames(ctx context.Context, repo string) ([]string, error) {
+	var names []string
+	err := s.db.SelectContext(ctx, &names, s.rebind(
+		`SELECT DISTINCT queue_name FROM queue_entries WHERE repo = ? ORDER BY queue_name`,
+	), repo)
+	if err != nil {
+		return nil, fmt.Errorf("list queue names: %w", err)
+	}
+	return names, nil
+}

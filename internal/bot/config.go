@@ -1,0 +1,82 @@
+package bot
+
+import (
+	"encoding/base64"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	Addr          string
+	AppID         int64
+	PrivateKey    string
+	WebhookSecret string
+	DatabaseURL   string
+	Concurrency   int
+	ScanInterval  time.Duration
+	ConfigPath    string
+}
+
+func LoadConfigFromEnv() (Config, error) {
+	cfg := Config{
+		Addr:         envOrDefault("ADDR", ":8080"),
+		DatabaseURL:  envOrDefault("DATABASE_URL", "data/rules.db"),
+		ConfigPath:   envOrDefault("CONFIG_PATH", ".github/maintenance-bot.yml"),
+		Concurrency:  4,
+		ScanInterval: 5 * time.Minute,
+	}
+
+	appIDStr := os.Getenv("GITHUB_APP_ID")
+	if appIDStr == "" {
+		return cfg, fmt.Errorf("GITHUB_APP_ID is required")
+	}
+	appID, err := strconv.ParseInt(appIDStr, 10, 64)
+	if err != nil {
+		return cfg, fmt.Errorf("invalid GITHUB_APP_ID: %w", err)
+	}
+	cfg.AppID = appID
+
+	privateKey := os.Getenv("GITHUB_APP_PRIVATE_KEY")
+	if privateKey == "" {
+		return cfg, fmt.Errorf("GITHUB_APP_PRIVATE_KEY is required")
+	}
+	if !strings.Contains(privateKey, "-----BEGIN") {
+		decoded, err := base64.StdEncoding.DecodeString(privateKey)
+		if err != nil {
+			return cfg, fmt.Errorf("GITHUB_APP_PRIVATE_KEY is neither PEM nor base64-encoded PEM: %w", err)
+		}
+		privateKey = string(decoded)
+	}
+	cfg.PrivateKey = privateKey
+
+	cfg.WebhookSecret = os.Getenv("GITHUB_WEBHOOK_SECRET")
+	if cfg.WebhookSecret == "" {
+		return cfg, fmt.Errorf("GITHUB_WEBHOOK_SECRET is required")
+	}
+
+	if v := os.Getenv("CONCURRENCY"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return cfg, fmt.Errorf("invalid CONCURRENCY %q", v)
+		}
+		cfg.Concurrency = n
+	}
+	if v := os.Getenv("SCAN_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return cfg, fmt.Errorf("invalid SCAN_INTERVAL %q", v)
+		}
+		cfg.ScanInterval = d
+	}
+	return cfg, nil
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
