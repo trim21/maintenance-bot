@@ -15,15 +15,21 @@ internal/
     config_test.go         配置解析测试
   bot/                     GitHub 集成与运行逻辑
     config.go              环境变量配置
-    github.go              REST/GraphQL 拉取 PRState、label、merge、update branch、Summary/Configuration check run
-    engine.go              规则执行、label/merge/queue 状态机、rescan
-    server.go              HTTP 路由、webhook 验签/去重、Dispatcher
+    github.go              REST/GraphQL 拉取 PRState、label、merge、update branch
+    checks.go              check run upsert（Summary/Configuration/Merge Queue）与配置校验
+    ruleset.go             读取分支 ruleset 要求、解析 allowed merge method
+    engine.go              规则执行、label/merge/queue 状态机、rescan、队列状态 check
+    server.go              HTTP 路由、webhook 验签/去重、Dispatcher、issue_comment 命令
     token.go               CLI 模式 token 客户端
     cli.go                 CLI 参数解析
     migrate.go             `migrate` 子命令：读取旧配置、创建迁移 PR
     server_test.go         webhook/worker/页面测试
     migrate_test.go        迁移 CLI 与 PR 创建测试
     config_check_test.go   配置校验 check run 测试
+    checks_test.go         check run 创建/更新测试
+    ruleset_test.go        分支 ruleset 与 merge method 测试
+    commands_test.go       PR 评论命令测试
+    process_test.go        无默认配置时 PR 配置校验测试
   migrate/                 旧 `.github/mergify.yml` 到新配置的转换器
     migrate.go             旧语法解析、字段/条件/action 映射、转换结果校验
     migrate_test.go        转换器测试
@@ -40,7 +46,8 @@ internal/
    - 忽略非订阅事件和非默认分支 push；
    - `repos` 表 upsert（记录 `installation_id` 等信息）；
    - 用 `X-GitHub-Delivery` 在 `deliveries` 表去重；
-   - 把 `repo#rescan` 任务放入 `Dispatcher`（若 `pull_request` action 是 `synchronize`，附带 `SyncPR`）。
+   - `issue_comment` 事件解析 `@maintenance-bot refresh` / `@maintenance-bot dequeue`，只接受 `OWNER` / `MEMBER` / `COLLABORATOR` 且忽略 Bot 用户；`refresh` 入队 rescan，`dequeue` 入队 `DequeuePR` 任务；
+   - 其他事件把 `repo#rescan` 任务放入 `Dispatcher`（若 `pull_request` action 是 `synchronize`，附带 `SyncPR`）。
 
 2. **Dispatcher / worker**（`server.go`）
    - 条件变量任务队列，按 key 去重：同一 key 等待中只保留一个；执行中再次入队会记录 rerun，执行完后补跑一次；
@@ -52,11 +59,13 @@ internal/
    - 列出所有 open PR，逐个执行 `processPR(..., runQueues=false)`：
      - 重新拉取 PR 最新状态；
      - 构建 `PRState`；
+     - 如果默认分支没有配置，仍会为该 PR 的 `.github/maintenance-bot.yml` 修改运行配置校验（不评估规则）；
      - 求值所有规则（`rules.EvaluateRules` 生成结果树）；
-     - 如果 PR 修改了 `.github/maintenance-bot.yml`，用 `rules.ParseConfig` 校验 head 上的新配置文件并创建 `Configuration` check run；
+     - 如果 PR 修改了 `.github/maintenance-bot.yml`，用 `rules.ParseConfig` 校验 head 上的新配置文件并更新 `Configuration` check run；配置非法时阻止入队/合并；
      - 创建/更新名为 `Summary` 的 check run，把每条规则和每个条件的匹配情况写进 check 详情页；
+     - 读取分支 ruleset 的 `allowed_merge_methods` / `required_approving_review_count`（带 30 秒内存缓存，权限不足时回退为空要求）；
      - 执行 label action；
-     - 入队 queue 或直接 merge；
+     - draft、配置非法或 ruleset 审批不足时阻止入队/合并（已入队的会移除并更新 `Merge Queue` check）；否则入队 queue 或直接 merge，并更新 `Merge Queue` check 状态；
    - 所有 open PR 评估完后统一执行 `processQueues`，确保一次触发能发现并加入所有符合条件的 PR。
 
 4. **定时扫描与 push**
@@ -140,14 +149,15 @@ type Condition interface {
   如果同时没有 queue action 而存在 merge action：检查 `Mergeable` 后调用 merge API（带 head SHA 防并发改动）；
 - `processQueues` 对每个队列调用 `processQueue`：
   - 按 `queue_entries` 的 `enqueued_at ASC, pr_number ASC` 取队头；
-  - 重新抓取队头 PR 的最新状态；
+  - 重新抓取队头 PR 的最新状态，并重新运行配置校验（非法则出队）、读取 ruleset 审批要求（不足则出队）；
   - 查找该队列的匹配规则：
-    - 冲突 → 出队；
-    - `CommitsBehind > 0` → `UpdateBranch` 把 base 合并进 head，然后返回等待新 CI；
-    - mergeable 且条件满足 → 用队列规则的 `merge_method` 合并，清理 `queued_label`，循环处理下一个；
-    - 条件不满足：若引用的 check 有 failure → 出队；若 pending/missing → 等待；否则（确定不满足）→ 出队；
-  - 出队时删除队列表记录、移除 `queued_label`、添加 `dequeued_label`；
+    - closed/draft/冲突 → 出队；
+    - `CommitsBehind > 0` → `UpdateBranch` 把 base 合并进 head，然后返回等待新 CI；失败则出队并更新 `Merge Queue` check；
+    - mergeable 且条件满足 → 解析队列规则 `merge_method`（为空时使用 branch ruleset 允许的方法）并合并；合并成功清理 `queued_label`，合并失败出队并记录原因，继续处理下一个；
+    - 条件不满足：若引用的 check 有 failure → 出队；若 pending/missing → 更新 `Merge Queue` check 并等待；否则（确定不满足）→ 出队；
+  - 出队时删除队列表记录、移除 `queued_label`、添加 `dequeued_label`，并更新 `Merge Queue` check 的原因；
   - 每轮最多迭代 50 次，避免异常情况下无限循环。
+- 所有 check run（Summary / Configuration / Merge Queue）通过 `check_runs` 表记录的单 `(repo, head_sha, name)` ID 做 upsert：首次创建，后续同一 head commit 使用 `UpdateCheckRun` 更新，不重复创建。
 
 ## 测试与检查
 
@@ -161,8 +171,8 @@ golangci-lint run
 
 - `internal/rules` 是规则引擎的核心测试覆盖区域（当前约 90%），覆盖运算符、嵌套逻辑、glob/正则、check 状态、列表/计数条件、时间条件、配置校验和限制（`ParseConfig` 使用 yaml KnownFields 严格解析，未知字段/action 会报错）；
 - `internal/migrate` 测试旧配置转换、锚点/正则/取反、转换结果通过 `rules.ParseConfig` 校验以及错误情况；
-- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队、Dispatcher 去重/rerun、首页与 setup 页面、配置缓存、配置校验 check run 和迁移 PR 创建；
-- `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery/config cache 读写。
+- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队、Dispatcher 去重/rerun、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset merge method、PR 评论命令、默认分支无配置时的 PR 配置校验和迁移 PR 创建；
+- `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery/config cache/check run 记录读写。
 
 ## 修改指南
 

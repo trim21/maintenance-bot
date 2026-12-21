@@ -15,9 +15,11 @@
 | Contents | Read | 读取默认分支上的 `.github/maintenance-bot.yml` |
 | Pull requests | Read and write | 读取/更新 PR、合并 PR、调用 update-branch |
 | Issues | Read and write | 给 PR 添加/删除 label（GitHub label API 属于 Issues 权限） |
-| Checks | Read and write | 读取 check run 状态并创建 Summary check run |
+| Checks | Read and write | 读取 check run 状态并创建/更新 Summary、Configuration、Merge Queue check run |
 | Commit statuses | Read | 读取 commit status |
 | Metadata | Read | GitHub App 必需基础权限 |
+
+如果 App 有权限读取仓库 ruleset（分支规则 API），Bot 会同时读取 `allowed_merge_methods` 和 `required_approving_review_count` 作为队列/合并前置条件；没有权限时记录日志并回退为只按配置条件和 GitHub 合并 API 行为处理。
 
 ### Webhook 与事件
 
@@ -29,6 +31,7 @@
   - `check_run`
   - `status`
   - `push`
+  - `issue_comment`（用于 `@maintenance-bot refresh` / `@maintenance-bot dequeue` 手动命令）
 - 事件由 GitHub 自动推送到 App 的 webhook URL，不需要为每个仓库单独创建 webhook。
 - 当前没有订阅 `installation` / `installation_repositories`；一个新仓库第一次发生上述事件时会被写入 `repos` 表并开始参与定时扫描。
 
@@ -147,7 +150,8 @@ Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yml` 时还会�
 - `deliveries`：webhook delivery ID 去重；
 - `repos`：见过的仓库、owner、name、`installation_id`、默认分支名、默认分支最新 commit SHA、更新时间；
 - `queue_entries`：PR 入队记录（repo、queue_name、pr_number、enqueued_at）；
-- `repo_configs`：按 `(repo, commit_sha, path)` 缓存的默认分支配置文件内容。
+- `repo_configs`：按 `(repo, commit_sha, path)` 缓存的默认分支配置文件内容；
+- `check_runs`：记录每个 `(repo, head_sha, check_name)` 对应的 check run ID，用于重复评估时更新已有 check run。
 
 配置文件按默认分支 commit SHA 缓存：首次遇到仓库时读取一次分支 head 写入 `repos.default_branch_sha`，之后 push 到默认分支会更新该 SHA 并重新获取配置；SHA 不变时直接使用内存/数据库缓存，不重复请求 GitHub Contents API。
 

@@ -52,22 +52,45 @@ pull_request_rules:
 
 ## 规则评估结果（Summary Check）
 
-每次评估 PR 后，Bot 会在 PR 的当前 head commit 上创建一个名为 `Summary` 的 GitHub check run，标题和详情页会列出：
+每次评估 PR 后，Bot 会在 PR 的当前 head commit 上创建或更新名为 `Summary` 的 GitHub check run，标题和详情页会列出：
 
 - 每条规则是否匹配（`matched` / `not matched`）以及对应 action；
 - 每个条件及其嵌套 `all of` / `any of` / `not` 子条件的满足情况（`[x]` / `[ ]`）。
 
-可以在 PR 的 Checks 列表中打开 `Summary` 的 Details 查看为什么某条规则没有生效。
+同一个 head commit 的重复评估会更新同一个 check run，不会重复堆积同名 check run。可以在 PR 的 Checks 列表中打开 `Summary` 的 Details 查看为什么某条规则没有生效。
 
 ### 配置文件校验（Configuration Check）
 
-如果 PR 修改了 `.github/maintenance-bot.yml`（包括新增、修改或删除该文件），Bot 会对 PR head 上的新配置文件运行完整的配置解析和 schema 校验，并在该 PR 上创建名为 `Configuration` 的 check run：
+如果 PR 修改了 `.github/maintenance-bot.yml`（包括新增、修改或删除该文件），Bot 会对 PR head 上的新配置文件运行完整的配置解析和 schema 校验，并在该 PR 上创建或更新名为 `Configuration` 的 check run：
 
 - 配置合法：conclusion 为 `success`；
-- 配置不合法（YAML 语法错误、未知字段/action、条件语法错误、超过大小/规则数/条件数限制等）：conclusion 为 `failure`，详情页会显示解析错误信息；
+- 配置不合法（YAML 语法错误、未知字段/action、条件语法错误、超过大小/规则数/条件数限制等）：conclusion 为 `failure`，详情页会显示解析错误信息，并且该 PR 不会入队或自动合并；
 - 配置文件被删除：conclusion 为 `neutral`。
 
-该检查使用与 Bot 运行时相同的配置解析器，因此只检查 YAML 是否合法并不够，还必须符合 maintenance-bot 的配置语法。
+该检查使用与 Bot 运行时相同的配置解析器，因此只检查 YAML 是否合法并不够，还必须符合 maintenance-bot 的配置语法。即使默认分支还没有配置文件，首次添加配置文件的 PR 也会得到该检查。
+
+### 合并队列状态（Merge Queue Check）
+
+Bot 会在 PR 的当前 head commit 上创建或更新名为 `Merge Queue` 的 check run，用来说明队列状态和原因：
+
+- `Queued`：已入队及当前队列位置；
+- `Waiting for checks`：等待哪些 check；
+- `Updating branch`：正在把 base 分支合并进 head，等待新 CI；
+- `Waiting for mergeability`：等待 GitHub 确认可合并；
+- `Removed from queue`：出队原因（冲突、draft、配置校验失败、分支 ruleset 缺少审批、check 失败、条件不满足、合并失败等）；
+- `Not queued` / `Not merged`：规则匹配但被 draft、配置校验或分支 ruleset 审批要求阻止；
+- `Merged`：已从队列或直接合并。
+
+Bot 会读取仓库分支 ruleset 的 `allowed_merge_methods` 和 `required_approving_review_count`：队列规则未显式设置 `merge_method` 时，使用 ruleset 允许的方法；显式配置了不被允许的方法、或缺少 ruleset 要求的审批时，会在 `Merge Queue` check 中说明原因并阻止合并。
+
+## 手动命令
+
+在 PR 评论中发送以下命令（需要评论者是仓库 OWNER / MEMBER / COLLABORATOR）：
+
+- `@maintenance-bot refresh`：重新扫描并评估该仓库所有 open PR；
+- `@maintenance-bot dequeue`：把当前 PR 移出合并队列。
+
+App 需要订阅 `issue_comment` 事件。
 
 ## 条件语法
 
@@ -194,10 +217,12 @@ pull_request_rules:
 - 队列里可以同时有多个 PR，但同一队列同一时间只处理队头 PR；
 - 规则匹配后 PR 入队，并加上 `queued_label`、移除 `dequeued_label`；
 - 队头处理流程：
-  1. 若 PR 与 base 冲突，出队；
-  2. 若 `commits-behind > 0`，调用 GitHub update-branch 把 base 合并进 head，等待新 head 的 CI；
-  3. 规则条件重新满足且 PR mergeable 时，按 `merge_method` 合并，继续处理下一个 PR；
-  4. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等；如果 check 失败或条件确定不满足，出队并处理下一个；
+  1. 若 PR 已关闭、是 draft、配置校验失败、或分支 ruleset 要求更多审批，出队/阻止合并；
+  2. 若 PR 与 base 冲突，出队；
+  3. 若 `commits-behind > 0`，调用 GitHub update-branch 把 base 合并进 head，等待新 head 的 CI；update-branch 失败也会出队并在 `Merge Queue` check 说明原因；
+  4. 规则条件重新满足、PR mergeable 且满足分支 ruleset 合并方式时，按规则配置或 ruleset 允许的 `merge_method` 合并，继续处理下一个 PR；
+  5. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等；如果 check 失败或条件确定不满足，出队并处理下一个；
+  6. merge API 失败时会出队并在 `Merge Queue` check 中显示具体错误，避免队头永久阻塞；
 - 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`。
 
 当前限制：
