@@ -581,16 +581,21 @@ func (s *Server) RunScanner(ctx context.Context) {
 	if s.cfg.ScanInterval <= 0 {
 		return
 	}
-	ticker := time.NewTicker(s.cfg.ScanInterval)
+	tick := time.Minute
+	if s.cfg.ScanInterval < tick {
+		tick = s.cfg.ScanInterval
+	}
+	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			repos, err := s.store.ListRepos(ctx)
+			cutoff := time.Now().Add(-s.cfg.ScanInterval).Unix()
+			repos, err := s.store.ListIdleRepos(ctx, cutoff)
 			if err != nil {
-				log.Warn().Err(err).Msg("scan: list repos failed")
+				log.Warn().Err(err).Msg("scan: list idle repos failed")
 				continue
 			}
 			for _, repo := range repos {

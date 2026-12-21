@@ -28,7 +28,7 @@ func LoadCommonConfigFromEnv() (Config, error) {
 		ConfigPath:   envOrDefault("CONFIG_PATH", ".github/maintenance-bot.yml"),
 		AppSlug:      envOrDefault("GITHUB_APP_SLUG", "maintenance-bot"),
 		Concurrency:  4,
-		ScanInterval: 5 * time.Minute,
+		ScanInterval: 2 * time.Hour,
 	}
 
 	if v := os.Getenv("CONCURRENCY"); v != "" {

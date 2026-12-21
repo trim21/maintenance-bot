@@ -157,6 +157,30 @@ func TestQueueEntryOrderSameBatchAndDeletion(t *testing.T) {
 	}
 }
 
+func TestIdleReposAndTouch(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	repo := Repo{FullName: "trim21/demo", Owner: "trim21", Name: "demo", InstallationID: 1}
+	if err := st.UpsertRepo(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-3 * time.Hour).Unix()
+	if _, err := st.db.ExecContext(ctx, st.rebind(`UPDATE repos SET updated_at = ? WHERE repo = ?`), old, "trim21/demo"); err != nil {
+		t.Fatal(err)
+	}
+	idle, err := st.ListIdleRepos(ctx, time.Now().Add(-2*time.Hour).Unix())
+	if err != nil || len(idle) != 1 || idle[0].FullName != "trim21/demo" {
+		t.Fatalf("idle repos = %+v, %v", idle, err)
+	}
+	if err := st.TouchRepo(ctx, "trim21/demo"); err != nil {
+		t.Fatal(err)
+	}
+	idle, err = st.ListIdleRepos(ctx, time.Now().Add(-2*time.Hour).Unix())
+	if err != nil || len(idle) != 0 {
+		t.Fatalf("idle repos after touch = %+v, %v", idle, err)
+	}
+}
+
 func TestDeliveryStore(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

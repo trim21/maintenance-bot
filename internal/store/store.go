@@ -215,6 +215,26 @@ func (s *Store) ListRepos(ctx context.Context) ([]Repo, error) {
 	return repos, nil
 }
 
+func (s *Store) ListIdleRepos(ctx context.Context, cutoff int64) ([]Repo, error) {
+	var repos []Repo
+	err := s.db.SelectContext(ctx, &repos, s.rebind(
+		`SELECT repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at FROM repos WHERE updated_at <= ?`,
+	), cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("list idle repos: %w", err)
+	}
+	return repos, nil
+}
+
+func (s *Store) TouchRepo(ctx context.Context, fullName string) error {
+	if _, err := s.db.ExecContext(ctx, s.rebind(
+		`UPDATE repos SET updated_at = ? WHERE repo = ?`,
+	), time.Now().Unix(), fullName); err != nil {
+		return fmt.Errorf("touch repo: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) Enqueue(ctx context.Context, repo, queue string, pr int, at time.Time) (bool, error) {
 	if at.IsZero() {
 		at = time.Now()

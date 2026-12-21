@@ -67,7 +67,7 @@ func TestLoadCommonConfigFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadCommonConfigFromEnv: %v", err)
 	}
-	if cfg.Concurrency != 4 || cfg.ScanInterval.String() != "5m0s" || cfg.ConfigPath != ".github/maintenance-bot.yml" || cfg.AppSlug != "maintenance-bot" {
+	if cfg.Concurrency != 4 || cfg.ScanInterval.String() != "2h0m0s" || cfg.ConfigPath != ".github/maintenance-bot.yml" || cfg.AppSlug != "maintenance-bot" {
 		t.Fatalf("default config = %+v", cfg)
 	}
 

@@ -810,6 +810,11 @@ func buildScanOrder(numbers []int, focusPR int) []int {
 }
 
 func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, focusPR, newCommitPR int) error {
+	if e.store != nil {
+		if err := e.store.TouchRepo(ctx, repo.FullName); err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Msg("touch repo activity failed")
+		}
+	}
 	cp, err := e.getClients(repo.InstallationID)
 	if err != nil {
 		return err
