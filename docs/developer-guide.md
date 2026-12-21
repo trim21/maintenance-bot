@@ -71,7 +71,8 @@ internal/
    - 所有 open PR 评估完后统一执行 `processQueues`，确保一次触发能发现并加入所有符合条件的 PR。
 
 4. **定时扫描与 push**
-   - `RunScanner` 每隔 `SCAN_INTERVAL` 列出 `repos` 表并 enqueue 带 `RefreshDefaultBranch` 的 rescan；job 执行前先通过 `GetBranch` 刷新默认分支 head SHA（变化时使配置缓存失效），保证时间类条件（如 `created-at > 48h ago`）和错过 webhook 的配置更新也会被扫描到；
+   - `RunScanner` 每分钟查询 `repos` 中 `updated_at <= now - SCAN_INTERVAL`（默认 2 小时）的空闲仓库，enqueue 带 `RefreshDefaultBranch` 的 rescan；webhook 事件会保证仓库 `updated_at` 刷新，活跃仓库由事件即时触发扫描，只有空闲仓库才走定时兜底；`Rescan` 开始时刷新 `updated_at`，避免空闲仓库被每分钟重复入队；
+   - job 执行前先通过 `GetBranch` 刷新默认分支 head SHA（变化时使配置缓存失效），保证时间类条件（如 `created-at > 48h ago`）和错过 webhook 的配置更新也会被扫描到；
    - 定时扫描同时调用 `CleanupDeliveries`（24 小时）和 `CleanupCheckRuns`（7 天）清理旧记录；
    - push 到默认分支也会失效配置缓存并触发 rescan；
    - `installation` / `installation_repositories` 事件用于安装/卸载或仓库增删时的同步与清理。

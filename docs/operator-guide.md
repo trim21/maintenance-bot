@@ -106,7 +106,7 @@ docker run -d --name maintenance-bot \
 | `GITHUB_WEBHOOK_SECRET` | 必填 | Webhook secret |
 | `DATABASE_URL` | `data/maintenance-bot.db` | SQLite 文件路径；`postgres://...` 或 `postgresql://...` 使用 PostgreSQL |
 | `CONCURRENCY` | `4` | worker 并发数 |
-| `SCAN_INTERVAL` | `5m` | 定时全量重扫间隔，`0` 关闭；用于发现时间条件（如 `created-at` 满 48 小时）和等待中的队列 PR，同时刷新默认分支 SHA 并清理旧 check run / delivery 记录 |
+| `SCAN_INTERVAL` | `2h` | 仓库空闲多久后触发全量重扫；`0` 关闭。有 webhook 事件时即时触发扫描，只有连续无事件的空闲仓库才会在后台定时检查时被重扫（后台每分钟只查询数据库，不请求 GitHub API），用于发现时间条件、等待中的队列 PR，同时刷新默认分支 SHA 并清理旧 check run / delivery 记录 |
 | `CONFIG_PATH` | `.github/maintenance-bot.yml` | 仓库内配置文件路径 |
 | `GITHUB_APP_SLUG` | `maintenance-bot` | 首页安装链接使用的 GitHub App slug |
 | `GITHUB_TOKEN` / `GH_TOKEN` | 仅 CLI 模式必填 | CLI 模式使用的个人 GitHub token |
