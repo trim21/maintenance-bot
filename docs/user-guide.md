@@ -87,8 +87,9 @@ Bot 会读取仓库分支 ruleset 的 `allowed_merge_methods` 和 `required_appr
 
 在 PR 评论中发送以下命令（需要评论者是仓库 OWNER / MEMBER / COLLABORATOR）：
 
-- `@maintenance-bot refresh`：重新扫描并评估该仓库所有 open PR；
-- `@maintenance-bot dequeue`：把当前 PR 移出合并队列。
+- `@maintenance-bot refresh`：以当前 PR 为先，重新扫描并评估该仓库的 PR；
+- `@maintenance-bot dequeue`：把当前 PR 移出合并队列；
+- `@maintenance-bot requeue`：移除当前 PR 的 `dequeued_label` 并重新扫描评估，用于修复问题或确认 CI 恢复后重新入队。
 
 App 需要订阅 `issue_comment` 事件。
 
@@ -151,6 +152,8 @@ conditions:
 #### created-at 说明
 
 `created-at > 24h ago` 表示“PR 创建时间早于 24 小时前”，即年龄大于 24 小时；`created-at <= 48:00 ago` 表示年龄不超过 48 小时。
+
+时间条件不依赖新的 PR 事件：服务会按 `SCAN_INTERVAL`（默认 5 分钟）定时全量扫描仓库的 open PR，因此例如 PR 创建满 48 小时后，即使期间没有任何 CI/评论事件，也会在下一轮定时扫描中被评估并执行对应 action。
 
 ## Action
 
@@ -222,7 +225,7 @@ pull_request_rules:
   2. 若 PR 与 base 冲突，出队；
   3. 若 `commits-behind > 0`，调用 GitHub update-branch 把 base 合并进 head，等待新 head 的 CI；update-branch 失败也会出队并在 `Merge Queue` check 说明原因；
   4. 规则条件重新满足、PR mergeable 且满足分支 ruleset 合并方式时，按规则配置或 ruleset 允许的 `merge_method` 合并，继续处理下一个 PR；
-  5. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等；如果 check 失败或条件确定不满足，出队并处理下一个；
+  5. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等（不会自动超时；可以用 `@maintenance-bot dequeue` 手动移出卡住的队头）；如果 check 失败或条件确定不满足，出队并处理下一个；
   6. merge API 失败时会出队并在 `Merge Queue` check 中显示具体错误，避免队头永久阻塞；
 - 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`。
 

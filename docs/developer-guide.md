@@ -71,7 +71,8 @@ internal/
    - 所有 open PR 评估完后统一执行 `processQueues`，确保一次触发能发现并加入所有符合条件的 PR。
 
 4. **定时扫描与 push**
-   - `RunScanner` 每隔 `SCAN_INTERVAL` 列出 `repos` 表并 enqueue rescan；
+   - `RunScanner` 每隔 `SCAN_INTERVAL` 列出 `repos` 表并 enqueue 带 `RefreshDefaultBranch` 的 rescan；job 执行前先通过 `GetBranch` 刷新默认分支 head SHA（变化时使配置缓存失效），保证时间类条件（如 `created-at > 48h ago`）和错过 webhook 的配置更新也会被扫描到；
+   - 定时扫描同时调用 `CleanupDeliveries`（24 小时）和 `CleanupCheckRuns`（7 天）清理旧记录；
    - push 到默认分支也会失效配置缓存并触发 rescan；
    - `installation` / `installation_repositories` 事件用于安装/卸载或仓库增删时的同步与清理。
 
@@ -174,7 +175,7 @@ golangci-lint run
 
 - `internal/rules` 是规则引擎的核心测试覆盖区域（当前约 90%），覆盖运算符、嵌套逻辑、glob/正则、check 状态、列表/计数条件、时间条件、配置校验和限制（`ParseConfig` 使用 yaml KnownFields 严格解析，未知字段/action 会报错）；
 - `internal/migrate` 测试旧配置转换、锚点/正则/取反、转换结果通过 `rules.ParseConfig` 校验以及错误情况；
-- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队、Dispatcher 去重/rerun、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset merge method、PR 评论命令、默认分支无配置时的 PR 配置校验和迁移 PR 创建；
+- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队、Dispatcher 去重/rerun、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset 要求（merge method/审批/review thread/required status checks/required reviewers）、`refresh`/`dequeue`/`requeue` 评论命令、默认分支无配置时的 PR 配置校验、默认分支 SHA 刷新和迁移 PR 创建；
 - `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery/config cache/check run 记录读写。
 
 ## 修改指南
