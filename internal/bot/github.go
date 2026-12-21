@@ -108,13 +108,15 @@ func fetchPRState(ctx context.Context, rest *github.Client, v4 *githubv4.Client,
 	}
 	state.AllChecks = checks
 
-	if cfg != nil && cfg.NeedsReviewThreads() && v4 != nil {
-		unresolved, err := fetchUnresolvedThreads(ctx, v4, owner, repo, number)
+	if v4 != nil {
+		unresolved, decision, err := fetchReviewThreads(ctx, v4, owner, repo, number)
 		if err != nil {
 			return nil, nil, err
 		}
 		state.UnresolvedThreads = unresolved
+		state.ReviewDecision = decision
 	}
+	_ = cfg
 	return state, pr, nil
 }
 
@@ -255,7 +257,8 @@ func commitStatusState(state string) rules.CheckState {
 type unresolvedThreadsQuery struct {
 	Repository struct {
 		PullRequest struct {
-			ReviewThreads struct {
+			ReviewDecision githubv4.PullRequestReviewDecision
+			ReviewThreads  struct {
 				PageInfo struct {
 					HasNextPage bool
 					EndCursor   githubv4.String
@@ -268,8 +271,9 @@ type unresolvedThreadsQuery struct {
 	} `graphql:"repository(owner: $owner, name: $name)"`
 }
 
-func fetchUnresolvedThreads(ctx context.Context, v4 *githubv4.Client, owner, repo string, number int) (int, error) {
+func fetchReviewThreads(ctx context.Context, v4 *githubv4.Client, owner, repo string, number int) (int, string, error) {
 	unresolved := 0
+	decision := ""
 	var cursor *githubv4.String
 	for page := 0; page < 5; page++ {
 		var q unresolvedThreadsQuery
@@ -280,7 +284,10 @@ func fetchUnresolvedThreads(ctx context.Context, v4 *githubv4.Client, owner, rep
 			"cursor": cursor,
 		}
 		if err := v4.Query(ctx, &q, vars); err != nil {
-			return 0, fmt.Errorf("query review threads %s/%s#%d: %w", owner, repo, number, err)
+			return 0, "", fmt.Errorf("query review threads %s/%s#%d: %w", owner, repo, number, err)
+		}
+		if q.Repository.PullRequest.ReviewDecision != "" {
+			decision = string(q.Repository.PullRequest.ReviewDecision)
 		}
 		threads := q.Repository.PullRequest.ReviewThreads
 		for _, node := range threads.Nodes {
@@ -294,7 +301,7 @@ func fetchUnresolvedThreads(ctx context.Context, v4 *githubv4.Client, owner, rep
 		cur := threads.PageInfo.EndCursor
 		cursor = &cur
 	}
-	return unresolved, nil
+	return unresolved, decision, nil
 }
 
 func addLabels(ctx context.Context, rest *github.Client, owner, repo string, number int, labels []string, current map[string]bool) error {

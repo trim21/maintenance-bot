@@ -80,6 +80,41 @@ func TestProcessPRValidatesConfigWhenDefaultBranchHasNoConfig(t *testing.T) {
 	}
 }
 
+func TestRefreshDefaultBranch(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	repo := store.Repo{FullName: "o/r", Owner: "o", Name: "r", DefaultBranch: "main", DefaultBranchSHA: "old-sha"}
+	if err := st.UpsertRepo(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/branches/main" {
+			return jsonHTTPResponse(req, http.StatusOK, `{"name":"main","commit":{"sha":"new-sha"}}`), nil
+		}
+		return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(st, nil, ".github/maintenance-bot.yml")
+	engine.tokenClient = &clientPair{rest: rest}
+	if err := engine.RefreshDefaultBranch(ctx, &repo); err != nil {
+		t.Fatalf("RefreshDefaultBranch: %v", err)
+	}
+	if repo.DefaultBranchSHA != "new-sha" {
+		t.Fatalf("repo sha = %q", repo.DefaultBranchSHA)
+	}
+	stored, err := st.GetRepo(ctx, "o/r")
+	if err != nil || stored.DefaultBranchSHA != "new-sha" {
+		t.Fatalf("stored repo = %+v, %v", stored, err)
+	}
+}
+
 func TestSyncInstallationRepositories(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))

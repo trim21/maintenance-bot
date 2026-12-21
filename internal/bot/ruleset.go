@@ -10,15 +10,20 @@ import (
 	"github.com/google/go-github/v93/github"
 	"github.com/rs/zerolog/log"
 
+	"github.com/trim21/maintenance-bot/internal/rules"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
 
 const branchRequirementsTTL = 30 * time.Second
 
 type branchRequirements struct {
-	AllowedMergeMethods      []string
-	HasAllowedMergeMethods   bool
-	RequiredApprovingReviews int
+	AllowedMergeMethods           []string
+	HasAllowedMergeMethods        bool
+	RequiredApprovingReviews      int
+	RequireCodeOwnerReview        bool
+	RequireReviewers              bool
+	RequireReviewThreadResolution bool
+	RequiredStatusChecks          []string
 }
 
 type cachedRequirements struct {
@@ -87,6 +92,32 @@ func (e *Engine) getBranchRequirements(ctx context.Context, rest *github.Client,
 			if params.RequiredApprovingReviewCount > req.RequiredApprovingReviews {
 				req.RequiredApprovingReviews = params.RequiredApprovingReviewCount
 			}
+			if params.RequireCodeOwnerReview {
+				req.RequireCodeOwnerReview = true
+			}
+			if len(params.RequiredReviewers) > 0 {
+				req.RequireReviewers = true
+			}
+			if params.RequiredReviewThreadResolution {
+				req.RequireReviewThreadResolution = true
+			}
+		}
+		for _, rule := range rules.RequiredStatusChecks {
+			for _, check := range rule.Parameters.RequiredStatusChecks {
+				if check == nil || check.Context == "" {
+					continue
+				}
+				found := false
+				for _, existing := range req.RequiredStatusChecks {
+					if existing == check.Context {
+						found = true
+						break
+					}
+				}
+				if !found {
+					req.RequiredStatusChecks = append(req.RequiredStatusChecks, check.Context)
+				}
+			}
 		}
 	}
 
@@ -94,6 +125,36 @@ func (e *Engine) getBranchRequirements(ctx context.Context, rest *github.Client,
 	e.reqCache[key] = cachedRequirements{req: req, fetchedAt: time.Now()}
 	e.reqMu.Unlock()
 	return req, err
+}
+
+func branchRequirementBlockers(state *rules.PRState, req branchRequirements) string {
+	if req.RequiredApprovingReviews > len(state.ApprovedBy) {
+		return fmt.Sprintf("Branch ruleset requires %d approving review(s), current %d.", req.RequiredApprovingReviews, len(state.ApprovedBy))
+	}
+	if req.RequireReviewThreadResolution && state.UnresolvedThreads > 0 {
+		return fmt.Sprintf("Branch ruleset requires all review threads resolved (%d unresolved).", state.UnresolvedThreads)
+	}
+	if (req.RequireCodeOwnerReview || req.RequireReviewers) && state.ReviewDecision != "" && state.ReviewDecision != "APPROVED" {
+		return fmt.Sprintf("Branch ruleset requires code owner or required reviewer approval (review decision: %s).", state.ReviewDecision)
+	}
+	var failedChecks, pendingChecks []string
+	for _, name := range req.RequiredStatusChecks {
+		if state.HasCheckState(name, rules.CheckSuccess) || state.HasCheckState(name, rules.CheckNeutral) || state.HasCheckState(name, rules.CheckSkipped) {
+			continue
+		}
+		if state.HasCheckState(name, rules.CheckFailure) {
+			failedChecks = append(failedChecks, name)
+		} else {
+			pendingChecks = append(pendingChecks, name)
+		}
+	}
+	if len(failedChecks) > 0 {
+		return fmt.Sprintf("Required status checks failed: %s.", strings.Join(failedChecks, ", "))
+	}
+	if len(pendingChecks) > 0 {
+		return fmt.Sprintf("Required status checks pending: %s.", strings.Join(pendingChecks, ", "))
+	}
+	return ""
 }
 
 func resolveMergeMethod(configured string, req branchRequirements) (string, error) {

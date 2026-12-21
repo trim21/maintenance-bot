@@ -36,6 +36,7 @@ type PRState struct {
 	ApprovedBy         []string
 	ChangesRequestedBy []string
 	UnresolvedThreads  int
+	ReviewDecision     string
 	Checks             map[string]CheckState
 	AllChecks          map[string][]CheckState
 }

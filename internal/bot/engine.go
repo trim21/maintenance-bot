@@ -232,6 +232,55 @@ func (e *Engine) RemoveInstallation(ctx context.Context, installationID int64) e
 	return e.store.DeleteReposByInstallation(ctx, installationID)
 }
 
+func (e *Engine) RequeuePR(ctx context.Context, repo *store.Repo, number int) error {
+	cp, err := e.getClients(repo.InstallationID)
+	if err != nil {
+		return err
+	}
+	cfg, err := e.loadConfig(ctx, cp.rest, repo)
+	if errors.Is(err, ErrConfigNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	state, _, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, repo.Owner, repo.Name, number)
+	if err != nil {
+		return err
+	}
+	if cfg.MergeQueue.DequeuedLabel != "" && state.Labels[cfg.MergeQueue.DequeuedLabel] {
+		if err := removeLabels(ctx, cp.rest, repo.Owner, repo.Name, number, []string{cfg.MergeQueue.DequeuedLabel}, state.Labels); err != nil {
+			return err
+		}
+	}
+	return e.Rescan(ctx, repo, number, 0)
+}
+
+func (e *Engine) RefreshDefaultBranch(ctx context.Context, repo *store.Repo) error {
+	cp, err := e.getClients(repo.InstallationID)
+	if err != nil {
+		return err
+	}
+	ref := repo.DefaultBranch
+	if ref == "" {
+		ref = "master"
+	}
+	branch, _, err := cp.rest.Repositories.GetBranch(ctx, repo.Owner, repo.Name, ref, 0)
+	if err != nil {
+		return fmt.Errorf("get default branch %s/%s %s: %w", repo.Owner, repo.Name, ref, err)
+	}
+	sha := branch.GetCommit().GetSHA()
+	if sha == "" || sha == repo.DefaultBranchSHA {
+		return nil
+	}
+	repo.DefaultBranchSHA = sha
+	if err := e.store.UpdateRepoDefaultBranchSHA(ctx, repo.FullName, sha); err != nil {
+		return err
+	}
+	e.InvalidateConfig(repo.FullName)
+	return nil
+}
+
 func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) error {
 	unlock := e.lockRepo(repo.FullName)
 	defer unlock()
@@ -400,9 +449,7 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 			log.Warn().Err(reqErr).Str("repo", repo.FullName).Str("branch", state.BaseBranch).Msg("read branch requirements failed")
 		} else {
 			requirements = req
-			if req.RequiredApprovingReviews > len(state.ApprovedBy) {
-				blockedReason = fmt.Sprintf("Branch ruleset requires %d approving review(s), current %d.", req.RequiredApprovingReviews, len(state.ApprovedBy))
-			}
+			blockedReason = branchRequirementBlockers(state, req)
 		}
 	}
 
@@ -484,6 +531,8 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Merged", fmt.Sprintf("Merged with merge method `%s`.", method), "neutral")
 			}
 		}
+	} else if headSHA != "" {
+		e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Not queued", "No matching rule with a queue action or direct merge action.", "neutral")
 	}
 
 	if runQueues {
@@ -608,8 +657,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 		if reqErr != nil {
 			log.Warn().Err(reqErr).Str("repo", repo.FullName).Str("branch", state.BaseBranch).Msg("read branch requirements failed")
 		}
-		if requirements.RequiredApprovingReviews > len(state.ApprovedBy) {
-			reason := fmt.Sprintf("Branch ruleset requires %d approving review(s), current %d.", requirements.RequiredApprovingReviews, len(state.ApprovedBy))
+		if reason := branchRequirementBlockers(state, requirements); reason != "" {
 			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, reason); err != nil {
 				return err
 			}

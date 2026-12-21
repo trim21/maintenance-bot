@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/trim21/maintenance-bot/internal/rules"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
 
@@ -19,7 +20,8 @@ func TestGetBranchRequirementsAndResolveMergeMethod(t *testing.T) {
 		if req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/rules/branches/master" {
 			requests.Add(1)
 			body := `[
-				{"type":"pull_request","ruleset_id":1,"ruleset_source":"o/r","ruleset_source_type":"Repository","parameters":{"allowed_merge_methods":["squash"],"required_approving_review_count":2}}
+				{"type":"pull_request","ruleset_id":1,"ruleset_source":"o/r","ruleset_source_type":"Repository","parameters":{"allowed_merge_methods":["squash"],"required_approving_review_count":2,"require_code_owner_review":true,"required_reviewers":[{"reviewer":{"id":1,"type":"User"}}],"required_review_thread_resolution":true}},
+				{"type":"required_status_checks","ruleset_id":1,"ruleset_source":"o/r","ruleset_source_type":"Repository","parameters":{"required_status_checks":[{"context":"lint"},{"context":"test"}]}}
 			]`
 			return jsonHTTPResponse(req, http.StatusOK, body), nil
 		}
@@ -41,6 +43,12 @@ func TestGetBranchRequirementsAndResolveMergeMethod(t *testing.T) {
 	if req.RequiredApprovingReviews != 2 {
 		t.Fatalf("required approvals = %d", req.RequiredApprovingReviews)
 	}
+	if !req.RequireCodeOwnerReview || !req.RequireReviewers || !req.RequireReviewThreadResolution {
+		t.Fatalf("review requirements = %+v", req)
+	}
+	if len(req.RequiredStatusChecks) != 2 || req.RequiredStatusChecks[0] != "lint" || req.RequiredStatusChecks[1] != "test" {
+		t.Fatalf("required status checks = %v", req.RequiredStatusChecks)
+	}
 	if method, err := resolveMergeMethod("", req); err != nil || method != "squash" {
 		t.Fatalf("default method = %q, %v", method, err)
 	}
@@ -56,6 +64,60 @@ func TestGetBranchRequirementsAndResolveMergeMethod(t *testing.T) {
 	}
 	if requests.Load() != 1 {
 		t.Fatalf("rules API requests = %d, want 1", requests.Load())
+	}
+}
+
+func TestBranchRequirementBlockers(t *testing.T) {
+	base := &rules.PRState{
+		ApprovedBy:     []string{"alice", "bob"},
+		ReviewDecision: "APPROVED",
+		AllChecks: map[string][]rules.CheckState{
+			"lint": {rules.CheckSuccess},
+			"test": {rules.CheckFailure, rules.CheckSuccess},
+		},
+	}
+	req := branchRequirements{
+		AllowedMergeMethods:           []string{"squash"},
+		HasAllowedMergeMethods:        true,
+		RequiredApprovingReviews:      2,
+		RequireCodeOwnerReview:        true,
+		RequireReviewers:              true,
+		RequireReviewThreadResolution: true,
+		RequiredStatusChecks:          []string{"lint", "test"},
+	}
+	if reason := branchRequirementBlockers(base, req); reason != "" {
+		t.Fatalf("unexpected block: %s", reason)
+	}
+	// Same-name check success satisfies required status checks.
+	st := *base
+	st.ApprovedBy = []string{"alice"}
+	if reason := branchRequirementBlockers(&st, req); !strings.Contains(reason, "approving review") {
+		t.Fatalf("missing approval reason = %q", reason)
+	}
+	st = *base
+	st.UnresolvedThreads = 2
+	if reason := branchRequirementBlockers(&st, req); !strings.Contains(reason, "review threads resolved") {
+		t.Fatalf("unresolved threads reason = %q", reason)
+	}
+	st = *base
+	st.ReviewDecision = "REVIEW_REQUIRED"
+	if reason := branchRequirementBlockers(&st, req); !strings.Contains(reason, "code owner") {
+		t.Fatalf("review decision reason = %q", reason)
+	}
+	st = *base
+	st.AllChecks = map[string][]rules.CheckState{"lint": {rules.CheckSuccess}, "test": {rules.CheckFailure}}
+	if reason := branchRequirementBlockers(&st, req); !strings.Contains(reason, "failed: test") {
+		t.Fatalf("failed check reason = %q", reason)
+	}
+	st = *base
+	st.AllChecks = map[string][]rules.CheckState{"lint": {rules.CheckSuccess}, "test": {rules.CheckPending}}
+	if reason := branchRequirementBlockers(&st, req); !strings.Contains(reason, "pending: test") {
+		t.Fatalf("pending check reason = %q", reason)
+	}
+	st = *base
+	st.AllChecks = map[string][]rules.CheckState{"lint": {rules.CheckSuccess}, "test": {rules.CheckNeutral}}
+	if reason := branchRequirementBlockers(&st, req); reason != "" {
+		t.Fatalf("neutral check should satisfy required status check, reason = %q", reason)
 	}
 }
 
