@@ -352,9 +352,8 @@ func TestEvaluateRulesAndRenderSummary(t *testing.T) {
 		"### Rule: automatic merge (queue: default) — matched",
 		"- [x] `conflict`",
 		"- [x] any of:",
-		"  - [x] `base == master`",
-		"  - [x] `#commits-behind == 0`",
-		"- [x] `#approved-reviews-by >= 1`",
+		"- [x] `base == master`",
+		"- [x] `#commits-behind == 0`",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)

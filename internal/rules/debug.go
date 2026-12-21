@@ -72,7 +72,15 @@ func RenderSummary(evals []RuleEvaluation) (title, summary string) {
 			matched = "matched"
 		}
 		fmt.Fprintf(&b, "### Rule: %s (%s) — %s\n\n", ev.Rule.Name, describeActions(ev.Rule.Actions), matched)
-		renderConditionResult(&b, ev.Result, 0)
+		if ev.Result.Text == "all of:" && len(ev.Result.Children) > 0 {
+			// The top-level condition list is an implicit AND; render its
+			// children directly instead of adding a redundant "all of:" layer.
+			for _, child := range ev.Result.Children {
+				renderConditionResult(&b, child, 0)
+			}
+		} else {
+			renderConditionResult(&b, ev.Result, 0)
+		}
 		_, _ = b.WriteString("\n")
 	}
 	title = fmt.Sprintf("%d rules evaluated, %d matched", len(evals), matchedRules)
