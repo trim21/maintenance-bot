@@ -1,0 +1,352 @@
+package bot
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rs/zerolog/log"
+
+	"github.com/trim21/maintenance-bot/internal/store"
+)
+
+const maxWebhookBodyBytes = 5 << 20
+
+type Job struct {
+	Key    string
+	Repo   store.Repo
+	SyncPR int
+}
+
+type Dispatcher struct {
+	ctx     context.Context
+	handler func(context.Context, Job)
+
+	mu      sync.Mutex
+	cond    *sync.Cond
+	queue   []Job
+	pending map[string]bool
+	active  map[string]bool
+	rerun   map[string]Job
+	stopped bool
+	wg      sync.WaitGroup
+}
+
+func NewDispatcher(ctx context.Context, workers int, handler func(context.Context, Job)) *Dispatcher {
+	if workers <= 0 {
+		workers = 1
+	}
+	d := &Dispatcher{
+		ctx:     ctx,
+		handler: handler,
+		pending: make(map[string]bool),
+		active:  make(map[string]bool),
+		rerun:   make(map[string]Job),
+	}
+	d.cond = sync.NewCond(&d.mu)
+	d.wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go d.worker()
+	}
+	return d
+}
+
+func (d *Dispatcher) Enqueue(job Job) {
+	if job.Key == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopped {
+		return
+	}
+	if d.active[job.Key] {
+		d.rerun[job.Key] = job
+		return
+	}
+	if d.pending[job.Key] {
+		return
+	}
+	d.pending[job.Key] = true
+	d.queue = append(d.queue, job)
+	d.cond.Signal()
+}
+
+func (d *Dispatcher) worker() {
+	defer d.wg.Done()
+	for {
+		d.mu.Lock()
+		for len(d.queue) == 0 && !d.stopped {
+			d.cond.Wait()
+		}
+		if len(d.queue) == 0 && d.stopped {
+			d.mu.Unlock()
+			return
+		}
+		job := d.queue[0]
+		d.queue = d.queue[1:]
+		delete(d.pending, job.Key)
+		d.active[job.Key] = true
+		d.mu.Unlock()
+
+		d.handler(d.ctx, job)
+
+		d.mu.Lock()
+		delete(d.active, job.Key)
+		if next, ok := d.rerun[job.Key]; ok {
+			delete(d.rerun, job.Key)
+			if !d.pending[next.Key] && !d.stopped {
+				d.pending[next.Key] = true
+				d.queue = append(d.queue, next)
+			}
+		}
+		d.cond.Broadcast()
+		d.mu.Unlock()
+	}
+}
+
+func (d *Dispatcher) Stop() {
+	d.mu.Lock()
+	d.stopped = true
+	d.cond.Broadcast()
+	d.mu.Unlock()
+	d.wg.Wait()
+}
+
+type Server struct {
+	cfg        Config
+	store      *store.Store
+	engine     *Engine
+	dispatcher *Dispatcher
+	cancel     context.CancelFunc
+	secret     []byte
+}
+
+func NewServer(cfg Config, st *store.Store, engine *Engine) *Server {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{
+		cfg:    cfg,
+		store:  st,
+		engine: engine,
+		cancel: cancel,
+		secret: []byte(cfg.WebhookSecret),
+	}
+	s.dispatcher = NewDispatcher(ctx, cfg.Concurrency, s.handleJob)
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/webhook", s.handleWebhook)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	return mux
+}
+
+func (s *Server) Stop() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.dispatcher.Stop()
+}
+
+func (s *Server) handleJob(ctx context.Context, job Job) {
+	if err := s.engine.Rescan(ctx, &job.Repo, job.SyncPR); err != nil {
+		log.Warn().Err(err).
+			Str("repo", job.Repo.FullName).
+			Int("sync_pr", job.SyncPR).
+			Msg("rescan failed")
+	}
+}
+
+type webhookEnvelope struct {
+	Action       string `json:"action"`
+	Installation *struct {
+		ID int64 `json:"id"`
+	} `json:"installation"`
+	Repository *struct {
+		Name          string `json:"name"`
+		FullName      string `json:"full_name"`
+		DefaultBranch string `json:"default_branch"`
+		Owner         struct {
+			Login string `json:"login"`
+		} `json:"owner"`
+	} `json:"repository"`
+	Ref         string `json:"ref"`
+	Number      int    `json:"number"`
+	PullRequest *struct {
+		Number int `json:"number"`
+	} `json:"pull_request"`
+	CheckRun *struct {
+		HeadSHA      string `json:"head_sha"`
+		PullRequests []struct {
+			Number int `json:"number"`
+		} `json:"pull_requests"`
+	} `json:"check_run"`
+	SHA string `json:"sha"`
+}
+
+func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBodyBytes+1))
+	if err != nil {
+		http.Error(w, "failed to read body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxWebhookBodyBytes {
+		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if !verifySignature(s.secret, r.Header.Get("X-Hub-Signature-256"), body) {
+		http.Error(w, "invalid signature", http.StatusUnauthorized)
+		return
+	}
+
+	eventType := r.Header.Get("X-GitHub-Event")
+	deliveryID := r.Header.Get("X-GitHub-Delivery")
+
+	var env webhookEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if env.Repository == nil || env.Installation == nil {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if !isRelevantEvent(eventType) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	fullName := env.Repository.FullName
+	if fullName == "" {
+		fullName = env.Repository.Owner.Login + "/" + env.Repository.Name
+	}
+	defaultBranch := env.Repository.DefaultBranch
+	if defaultBranch == "" {
+		defaultBranch = "master"
+	}
+	repo := store.Repo{
+		FullName:       fullName,
+		Owner:          env.Repository.Owner.Login,
+		Name:           env.Repository.Name,
+		InstallationID: env.Installation.ID,
+		DefaultBranch:  defaultBranch,
+	}
+	if repo.Owner == "" || repo.Name == "" {
+		parts := strings.SplitN(fullName, "/", 2)
+		if len(parts) == 2 {
+			repo.Owner, repo.Name = parts[0], parts[1]
+		}
+	}
+	if err := s.store.UpsertRepo(r.Context(), repo); err != nil {
+		log.Warn().Err(err).Str("repo", fullName).Msg("upsert repo failed")
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	isNew, err := s.store.MarkDelivery(r.Context(), deliveryID)
+	if err != nil {
+		log.Warn().Err(err).Str("delivery", deliveryID).Msg("delivery dedup failed")
+	}
+	if !isNew {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// Every relevant event re-evaluates all open PRs of the repository: a CI
+	// event or a human review can make several PRs eligible for the queue at
+	// once, and the bot must discover all of them from fresh state.
+	syncPR := 0
+	switch eventType {
+	case "pull_request":
+		if env.Action == "synchronize" {
+			syncPR = env.Number
+			if syncPR == 0 && env.PullRequest != nil {
+				syncPR = env.PullRequest.Number
+			}
+		}
+	case "push":
+		if env.Ref != "refs/heads/"+defaultBranch {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		s.engine.InvalidateConfig(repo.FullName)
+	}
+	if s.engine != nil {
+		s.enqueueRescan(repo, syncPR)
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func isRelevantEvent(eventType string) bool {
+	switch eventType {
+	case "pull_request", "pull_request_review", "check_run", "status", "push":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) enqueueRescan(repo store.Repo, syncPR int) {
+	s.dispatcher.Enqueue(Job{
+		Key:    fmt.Sprintf("%s#rescan", repo.FullName),
+		Repo:   repo,
+		SyncPR: syncPR,
+	})
+}
+
+func (s *Server) RunScanner(ctx context.Context) {
+	if s.cfg.ScanInterval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(s.cfg.ScanInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			repos, err := s.store.ListRepos(ctx)
+			if err != nil {
+				log.Warn().Err(err).Msg("scan: list repos failed")
+				continue
+			}
+			for _, repo := range repos {
+				s.enqueueRescan(repo, 0)
+			}
+			_ = s.store.CleanupDeliveries(ctx, 24*time.Hour)
+		}
+	}
+}
+
+func verifySignature(secret []byte, header string, body []byte) bool {
+	if len(secret) == 0 {
+		return false
+	}
+	const prefix = "sha256="
+	if !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	want, err := hex.DecodeString(strings.TrimPrefix(header, prefix))
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write(body)
+	return hmac.Equal(want, mac.Sum(nil))
+}
