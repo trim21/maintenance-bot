@@ -210,6 +210,9 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 
 	evaluated := rules.EvaluateRules(cfg, state)
 	if headSHA := pr.GetHead().GetSHA(); headSHA != "" {
+		if err := checkPRConfig(ctx, cp.rest, owner, name, number, headSHA, e.configPath); err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("check PR config failed")
+		}
 		title, summary := rules.RenderSummary(evaluated)
 		if err := createSummaryCheck(ctx, cp.rest, owner, name, headSHA, title, summary); err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("create summary check run failed")

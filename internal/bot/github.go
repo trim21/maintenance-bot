@@ -390,11 +390,10 @@ func listOpenPRNumbers(ctx context.Context, rest *github.Client, owner, repo str
 	return numbers, nil
 }
 
-func createSummaryCheck(ctx context.Context, rest *github.Client, owner, repo, headSHA, title, summary string) error {
+func createCheckRun(ctx context.Context, rest *github.Client, owner, repo, headSHA, name, title, summary, conclusion string) error {
 	status := "completed"
-	conclusion := "success"
 	opts := github.CreateCheckRunOptions{
-		Name:       "Summary",
+		Name:       name,
 		HeadSHA:    headSHA,
 		Status:     &status,
 		Conclusion: &conclusion,
@@ -404,7 +403,54 @@ func createSummaryCheck(ctx context.Context, rest *github.Client, owner, repo, h
 		},
 	}
 	if _, _, err := rest.Checks.CreateCheckRun(ctx, owner, repo, opts); err != nil {
-		return fmt.Errorf("create summary check run %s/%s@%s: %w", owner, repo, headSHA, err)
+		return fmt.Errorf("create %s check run %s/%s@%s: %w", name, owner, repo, headSHA, err)
 	}
 	return nil
+}
+
+func createSummaryCheck(ctx context.Context, rest *github.Client, owner, repo, headSHA, title, summary string) error {
+	return createCheckRun(ctx, rest, owner, repo, headSHA, "Summary", title, summary, "success")
+}
+
+func findChangedFile(ctx context.Context, rest *github.Client, owner, repo string, number int, path string) (bool, error) {
+	opts := &github.ListOptions{PerPage: 100}
+	for page := 0; page < 5; page++ {
+		files, resp, err := rest.PullRequests.ListFiles(ctx, owner, repo, number, opts)
+		if err != nil {
+			return false, fmt.Errorf("list PR files %s/%s#%d: %w", owner, repo, number, err)
+		}
+		for _, file := range files {
+			if file.GetFilename() == path || file.GetPreviousFilename() == path {
+				return true, nil
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	return false, nil
+}
+
+func checkPRConfig(ctx context.Context, rest *github.Client, owner, repo string, number int, headSHA, configPath string) error {
+	changed, err := findChangedFile(ctx, rest, owner, repo, number, configPath)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+
+	content, err := fetchConfigContent(ctx, rest, owner, repo, headSHA, configPath)
+	if errors.Is(err, ErrConfigNotFound) {
+		return createCheckRun(ctx, rest, owner, repo, headSHA, "Configuration", "Configuration file removed", fmt.Sprintf("`%s` was removed in this pull request.", configPath), "neutral")
+	}
+	if err != nil {
+		return createCheckRun(ctx, rest, owner, repo, headSHA, "Configuration", "Invalid configuration file", fmt.Sprintf("Failed to read `%s`:\n\n```\n%s\n```", configPath, err.Error()), "failure")
+	}
+	if _, parseErr := rules.ParseConfig([]byte(content)); parseErr != nil {
+		summary := fmt.Sprintf("`%s` is not a valid maintenance-bot configuration:\n\n```\n%s\n```", configPath, parseErr.Error())
+		return createCheckRun(ctx, rest, owner, repo, headSHA, "Configuration", "Invalid configuration file", summary, "failure")
+	}
+	return createCheckRun(ctx, rest, owner, repo, headSHA, "Configuration", "Configuration file is valid", fmt.Sprintf("`%s` passed validation.", configPath), "success")
 }
