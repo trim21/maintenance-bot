@@ -1,0 +1,132 @@
+package bot
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"strings"
+
+	"github.com/google/go-github/v93/github"
+
+	"github.com/trim21/maintenance-bot/internal/migrate"
+)
+
+type MigrateOptions struct {
+	Owner  string
+	Name   string
+	Repo   string
+	Branch string
+	DryRun bool
+}
+
+func ParseMigrateArgs(args []string) (MigrateOptions, error) {
+	var opts MigrateOptions
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	fs.StringVar(&opts.Repo, "repo", "", "repository to migrate, in owner/name format")
+	fs.StringVar(&opts.Branch, "branch", "maintenance-bot/migrate-config", "branch name for the migration pull request")
+	fs.BoolVar(&opts.DryRun, "dry-run", false, "print converted config without creating a branch or pull request")
+	if err := fs.Parse(args); err != nil {
+		return opts, err
+	}
+	if fs.NArg() != 0 {
+		return opts, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+	opts.Repo = strings.TrimSpace(opts.Repo)
+	if opts.Repo == "" {
+		return opts, fmt.Errorf("--repo is required (owner/name)")
+	}
+	parts := strings.Split(opts.Repo, "/")
+	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+		return opts, fmt.Errorf("invalid --repo %q, expected owner/name", opts.Repo)
+	}
+	opts.Owner = strings.TrimSpace(parts[0])
+	opts.Name = strings.TrimSpace(parts[1])
+	opts.Repo = opts.Owner + "/" + opts.Name
+	opts.Branch = strings.TrimSpace(opts.Branch)
+	if opts.Branch == "" {
+		return opts, fmt.Errorf("--branch must not be empty")
+	}
+	return opts, nil
+}
+
+// MigrateRepo converts .github/mergify.yml on the default branch to
+// .github/maintenance-bot.yml and, unless DryRun is set, opens a pull request
+// with the converted file. It returns the converted YAML content and the pull
+// request URL when one is created.
+func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]byte, string, error) {
+	rest := clients.REST
+	ghRepo, _, err := rest.Repositories.Get(ctx, opts.Owner, opts.Name)
+	if err != nil {
+		return nil, "", fmt.Errorf("get repository %s: %w", opts.Repo, err)
+	}
+	defaultBranch := ghRepo.GetDefaultBranch()
+	if defaultBranch == "" {
+		defaultBranch = "master"
+	}
+
+	if file, _, _, err := rest.Repositories.GetContents(ctx, opts.Owner, opts.Name, ".github/maintenance-bot.yml", &github.RepositoryContentGetOptions{Ref: defaultBranch}); err == nil && file != nil {
+		return nil, "", fmt.Errorf(".github/maintenance-bot.yml already exists on %s", defaultBranch)
+	} else if err != nil && !isNotFound(err) {
+		return nil, "", fmt.Errorf("check existing .github/maintenance-bot.yml: %w", err)
+	}
+
+	legacyContent, err := fetchConfigContent(ctx, rest, opts.Owner, opts.Name, defaultBranch, ".github/mergify.yml")
+	if errors.Is(err, ErrConfigNotFound) {
+		return nil, "", fmt.Errorf(".github/mergify.yml not found on %s", defaultBranch)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	converted, err := migrate.Convert([]byte(legacyContent))
+	if err != nil {
+		return nil, "", fmt.Errorf("convert .github/mergify.yml: %w", err)
+	}
+	if opts.DryRun {
+		return converted, "", nil
+	}
+
+	branchInfo, _, err := rest.Repositories.GetBranch(ctx, opts.Owner, opts.Name, defaultBranch, 0)
+	if err != nil {
+		return nil, "", fmt.Errorf("get default branch %s: %w", defaultBranch, err)
+	}
+	baseSHA := branchInfo.GetCommit().GetSHA()
+	if baseSHA == "" {
+		return nil, "", fmt.Errorf("default branch %s has no commit SHA", defaultBranch)
+	}
+
+	if _, _, err := rest.Git.GetRef(ctx, opts.Owner, opts.Name, "heads/"+opts.Branch); err == nil {
+		return nil, "", fmt.Errorf("branch %q already exists", opts.Branch)
+	} else if !isNotFound(err) {
+		return nil, "", fmt.Errorf("check branch %q: %w", opts.Branch, err)
+	}
+	if _, _, err := rest.Git.CreateRef(ctx, opts.Owner, opts.Name, github.CreateRef{
+		Ref: "refs/heads/" + opts.Branch,
+		SHA: baseSHA,
+	}); err != nil {
+		return nil, "", fmt.Errorf("create branch %q: %w", opts.Branch, err)
+	}
+
+	message := "Add .github/maintenance-bot.yml migrated from Mergify"
+	branch := opts.Branch
+	if _, _, err := rest.Repositories.CreateFile(ctx, opts.Owner, opts.Name, ".github/maintenance-bot.yml", &github.RepositoryContentFileOptions{
+		Message: &message,
+		Content: converted,
+		Branch:  &branch,
+	}); err != nil {
+		return nil, "", fmt.Errorf("create .github/maintenance-bot.yml on %s: %w", opts.Branch, err)
+	}
+
+	title := "Add .github/maintenance-bot.yml"
+	body := "This pull request adds `.github/maintenance-bot.yml`, converted from `.github/mergify.yml` and validated against the maintenance-bot configuration syntax.\n\nThe original `.github/mergify.yml` is kept so the two configurations can coexist during migration."
+	pr, _, err := rest.PullRequests.Create(ctx, opts.Owner, opts.Name, github.CreatePullRequest{
+		Title: &title,
+		Head:  opts.Branch,
+		Base:  defaultBranch,
+		Body:  &body,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("create pull request: %w", err)
+	}
+	return converted, pr.GetHTMLURL(), nil
+}

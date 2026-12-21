@@ -28,8 +28,10 @@ func main() {
 		runServer()
 	case args[0] == "run":
 		runCLI(args[1:])
+	case args[0] == "migrate":
+		runMigrate(args[1:])
 	default:
-		_, _ = fmt.Fprintf(os.Stderr, "usage: %s [server | run --repo owner/name [--pr N] [--config .github/maintenance-bot.yml]]\n", os.Args[0])
+		_, _ = fmt.Fprintf(os.Stderr, "usage: %s [server | run --repo owner/name [--pr N] [--config .github/maintenance-bot.yml] | migrate --repo owner/name [--branch ...] [--dry-run]]\n", os.Args[0])
 		os.Exit(2)
 	}
 }
@@ -84,6 +86,32 @@ func runServer() {
 	}
 	server.Stop()
 	log.Info().Msg("stopped")
+}
+
+func runMigrate(args []string) {
+	opts, err := bot.ParseMigrateArgs(args)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid arguments")
+	}
+	token := bot.GitHubTokenFromEnv()
+	if token == "" {
+		log.Fatal().Msg("GITHUB_TOKEN or GH_TOKEN is required in migrate mode")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	clients, err := bot.NewTokenClients(token)
+	if err != nil {
+		log.Fatal().Err(err).Msg("create github client")
+	}
+	converted, prURL, err := bot.MigrateRepo(ctx, clients, opts)
+	if err != nil {
+		log.Fatal().Err(err).Str("repo", opts.Repo).Msg("migrate failed")
+	}
+	if opts.DryRun {
+		_, _ = os.Stdout.Write(converted)
+		return
+	}
+	log.Info().Str("repo", opts.Repo).Str("pr", prURL).Msg("migration pull request created")
 }
 
 func runCLI(args []string) {
