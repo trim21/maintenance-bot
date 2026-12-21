@@ -244,6 +244,7 @@ type webhookEnvelope struct {
 		} `json:"owner"`
 	} `json:"repository"`
 	Ref         string `json:"ref"`
+	After       string `json:"after"`
 	Number      int    `json:"number"`
 	PullRequest *struct {
 		Number int `json:"number"`
@@ -301,12 +302,17 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	if defaultBranch == "" {
 		defaultBranch = "master"
 	}
+	var defaultBranchSHA string
+	if eventType == "push" && env.Ref == "refs/heads/"+defaultBranch && env.After != "" && strings.Trim(env.After, "0") != "" {
+		defaultBranchSHA = env.After
+	}
 	repo := store.Repo{
-		FullName:       fullName,
-		Owner:          env.Repository.Owner.Login,
-		Name:           env.Repository.Name,
-		InstallationID: env.Installation.ID,
-		DefaultBranch:  defaultBranch,
+		FullName:         fullName,
+		Owner:            env.Repository.Owner.Login,
+		Name:             env.Repository.Name,
+		InstallationID:   env.Installation.ID,
+		DefaultBranch:    defaultBranch,
+		DefaultBranchSHA: defaultBranchSHA,
 	}
 	if repo.Owner == "" || repo.Name == "" {
 		parts := strings.SplitN(fullName, "/", 2)

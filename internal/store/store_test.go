@@ -22,7 +22,7 @@ func TestRepoAndQueueStore(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 
-	repo := Repo{FullName: "trim21/demo", Owner: "trim21", Name: "demo", InstallationID: 42}
+	repo := Repo{FullName: "trim21/demo", Owner: "trim21", Name: "demo", InstallationID: 42, DefaultBranchSHA: "sha-1"}
 	if err := st.UpsertRepo(ctx, repo); err != nil {
 		t.Fatalf("UpsertRepo: %v", err)
 	}
@@ -30,17 +30,25 @@ func TestRepoAndQueueStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRepo: %v", err)
 	}
-	if got.InstallationID != 42 || got.DefaultBranch != "master" || got.Owner != "trim21" || got.Name != "demo" {
+	if got.InstallationID != 42 || got.DefaultBranch != "master" || got.DefaultBranchSHA != "sha-1" || got.Owner != "trim21" || got.Name != "demo" {
 		t.Fatalf("GetRepo = %+v", got)
 	}
 	repo.DefaultBranch = "main"
 	repo.InstallationID = 43
+	repo.DefaultBranchSHA = "" // empty SHA must preserve existing value
 	if err := st.UpsertRepo(ctx, repo); err != nil {
 		t.Fatalf("UpsertRepo update: %v", err)
 	}
 	got, _ = st.GetRepo(ctx, "trim21/demo")
-	if got.DefaultBranch != "main" || got.InstallationID != 43 {
+	if got.DefaultBranch != "main" || got.InstallationID != 43 || got.DefaultBranchSHA != "sha-1" {
 		t.Fatalf("updated repo = %+v", got)
+	}
+	if err := st.UpdateRepoDefaultBranchSHA(ctx, "trim21/demo", "sha-2"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetRepo(ctx, "trim21/demo")
+	if got.DefaultBranchSHA != "sha-2" {
+		t.Fatalf("default branch sha = %q", got.DefaultBranchSHA)
 	}
 	repos, err := st.ListRepos(ctx)
 	if err != nil || len(repos) != 1 {
@@ -114,5 +122,30 @@ func TestDeliveryStore(t *testing.T) {
 	}
 	if err := st.CleanupDeliveries(ctx, time.Hour); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConfigCacheStore(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	content, ok, err := st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yml")
+	if err != nil || ok || content != "" {
+		t.Fatalf("empty cache = %q, %v, %v", content, ok, err)
+	}
+	if err := st.PutConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yml", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	content, ok, err = st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yml")
+	if err != nil || !ok || content != "v1" {
+		t.Fatalf("cache = %q, %v, %v", content, ok, err)
+	}
+	if err := st.PutConfigCache(ctx, "trim21/demo", "sha-2", ".github/maintenance-bot.yml", "v2"); err != nil {
+		t.Fatal(err)
+	}
+	if content, ok, err := st.GetConfigCache(ctx, "trim21/demo", "sha-2", ".github/maintenance-bot.yml"); err != nil || !ok || content != "v2" {
+		t.Fatalf("new cache = %q, %v, %v", content, ok, err)
+	}
+	if _, ok, err := st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yml"); err != nil || ok {
+		t.Fatalf("old cache should be pruned, ok=%v err=%v", ok, err)
 	}
 }

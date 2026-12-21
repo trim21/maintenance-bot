@@ -124,11 +124,18 @@ func runCLI(args []string) {
 	if defaultBranch == "" {
 		defaultBranch = "master"
 	}
+	var defaultBranchSHA string
+	if branch, _, err := clients.REST.Repositories.GetBranch(ctx, opts.Owner, opts.Name, defaultBranch, 0); err != nil {
+		log.Warn().Err(err).Str("repo", opts.Repo).Str("branch", defaultBranch).Msg("resolve default branch head")
+	} else {
+		defaultBranchSHA = branch.GetCommit().GetSHA()
+	}
 	repo := store.Repo{
-		FullName:      opts.Repo,
-		Owner:         opts.Owner,
-		Name:          opts.Name,
-		DefaultBranch: defaultBranch,
+		FullName:         opts.Repo,
+		Owner:            opts.Owner,
+		Name:             opts.Name,
+		DefaultBranch:    defaultBranch,
+		DefaultBranchSHA: defaultBranchSHA,
 	}
 	if err := st.UpsertRepo(ctx, repo); err != nil {
 		log.Fatal().Err(err).Str("repo", opts.Repo).Msg("save repository")

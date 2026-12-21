@@ -24,29 +24,25 @@ func isNotFound(err error) bool {
 	return false
 }
 
-func fetchConfig(ctx context.Context, rest *github.Client, owner, repo, ref, path string) (*rules.Config, error) {
+func fetchConfigContent(ctx context.Context, rest *github.Client, owner, repo, ref, path string) (string, error) {
 	file, _, _, err := rest.Repositories.GetContents(ctx, owner, repo, path, &github.RepositoryContentGetOptions{Ref: ref})
 	if err != nil {
 		if isNotFound(err) {
-			return nil, ErrConfigNotFound
+			return "", ErrConfigNotFound
 		}
-		return nil, fmt.Errorf("fetch config %s/%s %s: %w", owner, repo, path, err)
+		return "", fmt.Errorf("fetch config %s/%s %s: %w", owner, repo, path, err)
 	}
 	if file == nil {
-		return nil, ErrConfigNotFound
+		return "", ErrConfigNotFound
 	}
 	if file.GetSize() > rules.MaxConfigBytes {
-		return nil, fmt.Errorf("config too large: %d bytes", file.GetSize())
+		return "", fmt.Errorf("config too large: %d bytes", file.GetSize())
 	}
 	content, err := file.GetContent()
 	if err != nil {
-		return nil, fmt.Errorf("decode config %s/%s %s: %w", owner, repo, path, err)
+		return "", fmt.Errorf("decode config %s/%s %s: %w", owner, repo, path, err)
 	}
-	cfg, err := rules.ParseConfig([]byte(content))
-	if err != nil {
-		return nil, fmt.Errorf("parse config %s/%s %s: %w", owner, repo, path, err)
-	}
-	return cfg, nil
+	return content, nil
 }
 
 func fetchPRState(ctx context.Context, rest *github.Client, v4 *githubv4.Client, cfg *rules.Config, owner, repo string, number int) (*rules.PRState, *github.PullRequest, error) {

@@ -274,7 +274,7 @@ func TestWebhookHandler(t *testing.T) {
 	}
 
 	// push to default branch triggers rescan; other branch is ignored.
-	pushBody := `{"installation":{"id":123},"repository":{"name":"demo","full_name":"trim21/demo","default_branch":"main","owner":{"login":"trim21"}},"ref":"refs/heads/main"}`
+	pushBody := `{"installation":{"id":123},"repository":{"name":"demo","full_name":"trim21/demo","default_branch":"main","owner":{"login":"trim21"}},"ref":"refs/heads/main","after":"facefeed"}`
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, signedRequest(t, s.secret, "push", "d-push", pushBody))
 	if rec.Code != http.StatusOK {
@@ -283,6 +283,10 @@ func TestWebhookHandler(t *testing.T) {
 	job = receiveJob(t, jobs)
 	if job.Repo.FullName != "trim21/demo" || job.SyncPR != 0 {
 		t.Fatalf("push job = %+v", job)
+	}
+	stored, err := s.store.GetRepo(context.Background(), "trim21/demo")
+	if err != nil || stored.DefaultBranchSHA != "facefeed" {
+		t.Fatalf("push default branch sha = %+v, %v", stored, err)
 	}
 	pushBodyOther := strings.Replace(pushBody, "refs/heads/main", "refs/heads/feature", 1)
 	rec = httptest.NewRecorder()

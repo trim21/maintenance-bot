@@ -16,10 +16,7 @@ import (
 	"github.com/trim21/maintenance-bot/internal/store"
 )
 
-const (
-	configCacheTTL    = time.Minute
-	maxQueueLoopSteps = 50
-)
+const maxQueueLoopSteps = 50
 
 type clientPair struct {
 	rest *github.Client
@@ -27,9 +24,10 @@ type clientPair struct {
 }
 
 type cachedConfig struct {
-	cfg       *rules.Config
-	fetchedAt time.Time
-	err       error
+	sha  string
+	path string
+	cfg  *rules.Config
+	err  error
 }
 
 type Engine struct {
@@ -42,6 +40,7 @@ type Engine struct {
 
 	clientMu    sync.Mutex
 	clientCache map[int64]*clientPair
+	tokenClient *clientPair
 
 	locks sync.Map
 }
@@ -64,6 +63,9 @@ func (e *Engine) lockRepo(fullName string) func() {
 }
 
 func (e *Engine) getClients(installationID int64) (*clientPair, error) {
+	if e.tokenClient != nil {
+		return e.tokenClient, nil
+	}
 	e.clientMu.Lock()
 	defer e.clientMu.Unlock()
 	if cp, ok := e.clientCache[installationID]; ok {
@@ -89,21 +91,72 @@ func (e *Engine) InvalidateConfig(fullName string) {
 }
 
 func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *store.Repo) (*rules.Config, error) {
+	sha := repo.DefaultBranchSHA
+	if sha == "" {
+		ref := repo.DefaultBranch
+		if ref == "" {
+			ref = "master"
+		}
+		branch, _, err := rest.Repositories.GetBranch(ctx, repo.Owner, repo.Name, ref, 0)
+		if err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Str("branch", ref).Msg("resolve default branch head")
+		} else if branchSHA := branch.GetCommit().GetSHA(); branchSHA != "" {
+			sha = branchSHA
+			repo.DefaultBranchSHA = sha
+			if e.store != nil {
+				if err := e.store.UpdateRepoDefaultBranchSHA(ctx, repo.FullName, sha); err != nil {
+					log.Warn().Err(err).Str("repo", repo.FullName).Msg("save default branch sha")
+				}
+			}
+		}
+	}
+
 	e.cfgMu.Lock()
-	if cached, ok := e.cfgCache[repo.FullName]; ok && time.Since(cached.fetchedAt) < configCacheTTL {
+	if cached, ok := e.cfgCache[repo.FullName]; ok && cached.sha == sha && cached.path == e.configPath {
 		e.cfgMu.Unlock()
 		return cached.cfg, cached.err
 	}
 	e.cfgMu.Unlock()
 
-	ref := repo.DefaultBranch
-	if ref == "" {
-		ref = "master"
+	var cfg *rules.Config
+	var err error
+	if sha != "" && e.store != nil {
+		content, ok, cacheErr := e.store.GetConfigCache(ctx, repo.FullName, sha, e.configPath)
+		if cacheErr != nil {
+			log.Warn().Err(cacheErr).Str("repo", repo.FullName).Str("sha", sha).Msg("read config cache failed")
+		} else if ok {
+			cfg, err = rules.ParseConfig([]byte(content))
+			if err != nil {
+				err = fmt.Errorf("parse cached config %s/%s@%s %s: %w", repo.Owner, repo.Name, sha, e.configPath, err)
+			}
+		}
 	}
-	cfg, err := fetchConfig(ctx, rest, repo.Owner, repo.Name, ref, e.configPath)
+
+	if cfg == nil && err == nil {
+		ref := sha
+		if ref == "" {
+			ref = repo.DefaultBranch
+			if ref == "" {
+				ref = "master"
+			}
+		}
+		content, fetchErr := fetchConfigContent(ctx, rest, repo.Owner, repo.Name, ref, e.configPath)
+		if fetchErr != nil {
+			err = fetchErr
+		} else {
+			cfg, err = rules.ParseConfig([]byte(content))
+			if err != nil {
+				err = fmt.Errorf("parse config %s/%s %s: %w", repo.Owner, repo.Name, e.configPath, err)
+			} else if sha != "" && e.store != nil {
+				if putErr := e.store.PutConfigCache(ctx, repo.FullName, sha, e.configPath, content); putErr != nil {
+					log.Warn().Err(putErr).Str("repo", repo.FullName).Str("sha", sha).Msg("save config cache failed")
+				}
+			}
+		}
+	}
 
 	e.cfgMu.Lock()
-	e.cfgCache[repo.FullName] = cachedConfig{cfg: cfg, fetchedAt: time.Now(), err: err}
+	e.cfgCache[repo.FullName] = cachedConfig{sha: sha, path: e.configPath, cfg: cfg, err: err}
 	e.cfgMu.Unlock()
 	return cfg, err
 }
@@ -441,7 +494,6 @@ func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, 
 }
 
 func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, synchronizedPR int) error {
-	e.InvalidateConfig(repo.FullName)
 	cp, err := e.getClients(repo.InstallationID)
 	if err != nil {
 		return err

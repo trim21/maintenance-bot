@@ -23,12 +23,13 @@ type Store struct {
 }
 
 type Repo struct {
-	FullName       string `db:"repo"`
-	Owner          string `db:"owner"`
-	Name           string `db:"name"`
-	InstallationID int64  `db:"installation_id"`
-	DefaultBranch  string `db:"default_branch"`
-	UpdatedAt      int64  `db:"updated_at"`
+	FullName         string `db:"repo"`
+	Owner            string `db:"owner"`
+	Name             string `db:"name"`
+	InstallationID   int64  `db:"installation_id"`
+	DefaultBranch    string `db:"default_branch"`
+	DefaultBranchSHA string `db:"default_branch_sha"`
+	UpdatedAt        int64  `db:"updated_at"`
 }
 
 type QueueEntry struct {
@@ -98,6 +99,7 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			name TEXT NOT NULL,
 			installation_id BIGINT NOT NULL,
 			default_branch TEXT NOT NULL,
+			default_branch_sha TEXT NOT NULL DEFAULT '',
 			updated_at BIGINT NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS queue_entries (
@@ -106,6 +108,14 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			pr_number BIGINT NOT NULL,
 			enqueued_at BIGINT NOT NULL,
 			PRIMARY KEY (repo, queue_name, pr_number)
+		)`,
+		`CREATE TABLE IF NOT EXISTS repo_configs (
+			repo TEXT NOT NULL,
+			commit_sha TEXT NOT NULL,
+			path TEXT NOT NULL,
+			content TEXT NOT NULL,
+			fetched_at BIGINT NOT NULL,
+			PRIMARY KEY (repo, commit_sha, path)
 		)`,
 	}
 	for _, stmt := range stmts {
@@ -148,24 +158,37 @@ func (s *Store) UpsertRepo(ctx context.Context, r Repo) error {
 	}
 	r.UpdatedAt = time.Now().Unix()
 	_, err := s.db.ExecContext(ctx, s.rebind(
-		`INSERT INTO repos (repo, owner, name, installation_id, default_branch, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?)
+		`INSERT INTO repos (repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (repo) DO UPDATE SET
 		   owner = excluded.owner,
 		   name = excluded.name,
 		   installation_id = excluded.installation_id,
 		   default_branch = excluded.default_branch,
+		   default_branch_sha = CASE WHEN excluded.default_branch_sha <> '' THEN excluded.default_branch_sha ELSE default_branch_sha END,
 		   updated_at = excluded.updated_at`,
-	), r.FullName, r.Owner, r.Name, r.InstallationID, r.DefaultBranch, r.UpdatedAt)
+	), r.FullName, r.Owner, r.Name, r.InstallationID, r.DefaultBranch, r.DefaultBranchSHA, r.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("upsert repo: %w", err)
 	}
 	return nil
 }
 
+func (s *Store) UpdateRepoDefaultBranchSHA(ctx context.Context, fullName, sha string) error {
+	_, err := s.db.ExecContext(ctx, s.rebind(
+		`UPDATE repos SET default_branch_sha = ?, updated_at = ? WHERE repo = ?`,
+	), sha, time.Now().Unix(), fullName)
+	if err != nil {
+		return fmt.Errorf("update repo default branch sha: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) GetRepo(ctx context.Context, fullName string) (*Repo, error) {
 	var r Repo
-	err := s.db.GetContext(ctx, &r, s.rebind(`SELECT repo, owner, name, installation_id, default_branch, updated_at FROM repos WHERE repo = ?`), fullName)
+	err := s.db.GetContext(ctx, &r, s.rebind(
+		`SELECT repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at FROM repos WHERE repo = ?`,
+	), fullName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -177,7 +200,7 @@ func (s *Store) GetRepo(ctx context.Context, fullName string) (*Repo, error) {
 
 func (s *Store) ListRepos(ctx context.Context) ([]Repo, error) {
 	var repos []Repo
-	err := s.db.SelectContext(ctx, &repos, `SELECT repo, owner, name, installation_id, default_branch, updated_at FROM repos`)
+	err := s.db.SelectContext(ctx, &repos, `SELECT repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at FROM repos`)
 	if err != nil {
 		return nil, fmt.Errorf("list repos: %w", err)
 	}
@@ -243,4 +266,43 @@ func (s *Store) ListQueueNames(ctx context.Context, repo string) ([]string, erro
 		return nil, fmt.Errorf("list queue names: %w", err)
 	}
 	return names, nil
+}
+
+func (s *Store) GetConfigCache(ctx context.Context, repo, sha, path string) (string, bool, error) {
+	var content string
+	err := s.db.GetContext(ctx, &content, s.rebind(
+		`SELECT content FROM repo_configs WHERE repo = ? AND commit_sha = ? AND path = ?`,
+	), repo, sha, path)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("get config cache: %w", err)
+	}
+	return content, true, nil
+}
+
+func (s *Store) PutConfigCache(ctx context.Context, repo, sha, path, content string) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin config cache tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, s.rebind(
+		`INSERT INTO repo_configs (repo, commit_sha, path, content, fetched_at) VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT (repo, commit_sha, path) DO UPDATE SET content = excluded.content, fetched_at = excluded.fetched_at`,
+	), repo, sha, path, content, time.Now().Unix())
+	if err != nil {
+		return fmt.Errorf("put config cache: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, s.rebind(
+		`DELETE FROM repo_configs WHERE repo = ? AND path = ? AND commit_sha <> ?`,
+	), repo, path, sha)
+	if err != nil {
+		return fmt.Errorf("prune config cache: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit config cache: %w", err)
+	}
+	return nil
 }
