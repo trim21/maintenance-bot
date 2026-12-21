@@ -226,6 +226,18 @@ func TestCheckRunAndPRQueueStore(t *testing.T) {
 	if id, ok, _ := st.GetCheckRunID(ctx, "trim21/demo", "sha-1", "Summary"); !ok || id != 12 {
 		t.Fatalf("old sha id = %d, %v", id, ok)
 	}
+	if _, err := st.db.ExecContext(ctx, st.rebind(`UPDATE check_runs SET updated_at = ? WHERE repo = ?`), time.Now().Add(-48*time.Hour).Unix(), "trim21/demo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CleanupCheckRuns(ctx, 24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.GetCheckRunID(ctx, "trim21/demo", "sha-1", "Summary"); err != nil || ok {
+		t.Fatalf("check run should be cleaned up, ok=%v err=%v", ok, err)
+	}
+	if err := st.SaveCheckRunID(ctx, "trim21/demo", "sha-1", "Summary", 12); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := st.Enqueue(ctx, "trim21/demo", "default", 5, time.Now()); err != nil {
 		t.Fatal(err)

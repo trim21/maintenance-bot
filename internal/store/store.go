@@ -312,6 +312,14 @@ func (s *Store) GetCheckRunID(ctx context.Context, repo, headSHA, name string) (
 	return id, true, nil
 }
 
+func (s *Store) CleanupCheckRuns(ctx context.Context, olderThan time.Duration) error {
+	cutoff := time.Now().Add(-olderThan).Unix()
+	if _, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM check_runs WHERE updated_at < ?`), cutoff); err != nil {
+		return fmt.Errorf("cleanup check runs: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) SaveCheckRunID(ctx context.Context, repo, headSHA, name string, id int64) error {
 	_, err := s.db.ExecContext(ctx, s.rebind(
 		`INSERT INTO check_runs (repo, head_sha, name, check_run_id, updated_at) VALUES (?, ?, ?, ?, ?)

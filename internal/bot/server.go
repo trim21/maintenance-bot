@@ -27,6 +27,8 @@ type Job struct {
 	FocusPR              int
 	NewCommitPR          int
 	DequeuePR            int
+	RequeuePR            int
+	RefreshDefaultBranch bool
 	InstallationID       int64
 	SyncInstallationID   int64
 	RemoveInstallationID int64
@@ -244,7 +246,14 @@ func (s *Server) handleJob(ctx context.Context, job Job) {
 		err = s.engine.RemoveRepos(ctx, job.RemoveRepos)
 	case job.DequeuePR > 0:
 		err = s.engine.DequeuePR(ctx, &job.Repo, job.DequeuePR)
+	case job.RequeuePR > 0:
+		err = s.engine.RequeuePR(ctx, &job.Repo, job.RequeuePR)
 	default:
+		if job.RefreshDefaultBranch {
+			if refreshErr := s.engine.RefreshDefaultBranch(ctx, &job.Repo); refreshErr != nil {
+				log.Warn().Err(refreshErr).Str("repo", job.Repo.FullName).Msg("refresh default branch failed")
+			}
+		}
 		err = s.engine.Rescan(ctx, &job.Repo, job.FocusPR, job.NewCommitPR)
 	}
 	if err != nil {
@@ -253,6 +262,7 @@ func (s *Server) handleJob(ctx context.Context, job Job) {
 			Int("focus_pr", job.FocusPR).
 			Int("new_commit_pr", job.NewCommitPR).
 			Int("dequeue_pr", job.DequeuePR).
+			Int("requeue_pr", job.RequeuePR).
 			Int64("installation_id", job.InstallationID).
 			Msg("job failed")
 	}
@@ -519,6 +529,12 @@ func (s *Server) handleIssueComment(env webhookEnvelope, repo store.Repo) {
 			Repo:      repo,
 			DequeuePR: env.Issue.Number,
 		})
+	case "requeue":
+		s.dispatcher.Enqueue(Job{
+			Key:       fmt.Sprintf("%s#requeue:%d", repo.FullName, env.Issue.Number),
+			Repo:      repo,
+			RequeuePR: env.Issue.Number,
+		})
 	}
 }
 
@@ -536,6 +552,8 @@ func parseBotCommand(body, appSlug string) string {
 		return "refresh"
 	case "dequeue":
 		return "dequeue"
+	case "requeue":
+		return "requeue"
 	default:
 		return ""
 	}
@@ -576,9 +594,14 @@ func (s *Server) RunScanner(ctx context.Context) {
 				continue
 			}
 			for _, repo := range repos {
-				s.enqueueRescan(repo, 0, 0)
+				s.dispatcher.Enqueue(Job{
+					Key:                  fmt.Sprintf("%s#rescan", repo.FullName),
+					Repo:                 repo,
+					RefreshDefaultBranch: true,
+				})
 			}
 			_ = s.store.CleanupDeliveries(ctx, 24*time.Hour)
+			_ = s.store.CleanupCheckRuns(ctx, 7*24*time.Hour)
 		}
 	}
 }

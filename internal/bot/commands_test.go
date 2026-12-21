@@ -46,6 +46,7 @@ func TestParseBotCommand(t *testing.T) {
 		{"@maintenance-bot refresh", "maintenance-bot", "refresh"},
 		{"@maintenance-bot dequeue", "maintenance-bot", "dequeue"},
 		{"@maintenance-bot dequeue.", "maintenance-bot", "dequeue"},
+		{"@maintenance-bot requeue", "maintenance-bot", "requeue"},
 		{"@custom-bot refresh", "custom-bot", "refresh"},
 		{"  @maintenance-bot   REFRESH  ", "maintenance-bot", "refresh"},
 		{"@maintenance-bot", "maintenance-bot", ""},
@@ -83,6 +84,16 @@ func TestIssueCommentCommands(t *testing.T) {
 	job = receiveJob(t, jobs)
 	if job.DequeuePR != 7 || job.Repo.FullName != "trim21/demo" {
 		t.Fatalf("dequeue job = %+v", job)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, signedRequest(t, s.secret, "issue_comment", "cmd-requeue", issueCommentEnvelope(7, true, "@maintenance-bot requeue", "COLLABORATOR", "User")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("requeue status = %d", rec.Code)
+	}
+	job = receiveJob(t, jobs)
+	if job.RequeuePR != 7 || job.Repo.FullName != "trim21/demo" {
+		t.Fatalf("requeue job = %+v", job)
 	}
 
 	// Unauthorized commenter, bot comments, and non-PR issues are ignored.
