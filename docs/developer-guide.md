@@ -44,10 +44,10 @@ internal/
    - 读取 body（上限 5 MiB），用 `X-Hub-Signature-256` 校验 HMAC；
    - 解析通用 envelope，取得 `installation.id`、`repository.{full_name,owner,name,default_branch}`；
    - 忽略非订阅事件和非默认分支 push；
-   - `repos` 表 upsert（记录 `installation_id` 等信息）；
    - 用 `X-GitHub-Delivery` 在 `deliveries` 表去重；
-   - `issue_comment` 事件解析 `@maintenance-bot refresh` / `@maintenance-bot dequeue`，只接受 `OWNER` / `MEMBER` / `COLLABORATOR` 且忽略 Bot 用户；`refresh` 入队 rescan，`dequeue` 入队 `DequeuePR` 任务；
-   - 其他事件把 `repo#rescan` 任务放入 `Dispatcher`（若 `pull_request` action 是 `synchronize`，附带 `SyncPR`）。
+   - `installation` / `installation_repositories` 事件入队安装同步/清理任务：`created`/新增仓库调用 `Apps.ListRepos` 同步 `repos` 并对其入队 rescan，`deleted`/移除仓库删除对应仓库及队列/配置缓存/check run 记录；
+   - `issue_comment` 事件解析 `@maintenance-bot refresh` / `@maintenance-bot dequeue`，只接受 `OWNER` / `MEMBER` / `COLLABORATOR` 且忽略 Bot 用户；`refresh` 以评论所在 PR 为 focus 入队 rescan，`dequeue` 入队 `DequeuePR` 任务；
+   - 其他事件做 `repos` 表 upsert 并把 `repo#rescan` 任务放入 `Dispatcher`；PR 相关事件附带 `FocusPR`（先扫描该 PR），`pull_request synchronize` 额外附带 `NewCommitPR`。
 
 2. **Dispatcher / worker**（`server.go`）
    - 条件变量任务队列，按 key 去重：同一 key 等待中只保留一个；执行中再次入队会记录 rerun，执行完后补跑一次；
@@ -56,7 +56,9 @@ internal/
 3. **仓库级 Rescan**（`engine.go`）
    - 获取该仓库 installation 的 REST/GraphQL client；
    - 读取并缓存 `.github/maintenance-bot.yml`：按仓库默认分支 commit SHA 缓存（内存 + `repo_configs` 表），push 到默认分支会更新 `repos.default_branch_sha` 并使缓存失效；SHA 不变时不会重复请求 Contents API；
-   - 列出所有 open PR，逐个执行 `processPR(..., runQueues=false)`：
+   - 列出所有 open PR（按 PR 号升序）；若事件带 `FocusPR` 则把该 PR 放到扫描队列最前，再按 PR 号处理其余 open PR；
+   - 每个 PR 使用按扫描顺序递增的 `enqueued_at` 写入 `queue_entries`（同一批次内先扫描的 PR 先入队，重启后队列顺序仍来自数据库）；
+   - 逐个执行 `processPR(..., runQueues=false)`：
      - 重新拉取 PR 最新状态；
      - 构建 `PRState`；
      - 如果默认分支没有配置，仍会为该 PR 的 `.github/maintenance-bot.yml` 修改运行配置校验（不评估规则）；
@@ -71,7 +73,7 @@ internal/
 4. **定时扫描与 push**
    - `RunScanner` 每隔 `SCAN_INTERVAL` 列出 `repos` 表并 enqueue rescan；
    - push 到默认分支也会失效配置缓存并触发 rescan；
-   - 当前忽略 `installation` / `installation_repositories` 事件，仓库通过首次订阅事件进入 `repos` 表。
+   - `installation` / `installation_repositories` 事件用于安装/卸载或仓库增删时的同步与清理。
 
 ## CLI 模式
 
@@ -135,7 +137,8 @@ type Condition interface {
   - 获取 PR 详情；`Mergeable == nil` 时等待 500ms 重试一次；
   - `CompareCommits(baseSHA, headSHA)` 得到 `BehindBy` 作为 `CommitsBehind`；
   - `ListReviews` 按用户取最新非 `COMMENTED` 状态，得到批准者列表 `ApprovedBy` 和 request changes 者列表 `ChangesRequestedBy`；计数条件直接比较列表长度；
-  - `ListCheckRunsForRef`（分页上限）取每个 name 最新 ID 的 check run；再合并 `ListStatuses`（每个 context 最新一条）；
+  - `ListCheckRunsForRef`（分页上限）保留每个 name 的所有 check run 状态；再合并 `ListStatuses`（每个 context 最新一条，已被 check run 覆盖的同名 context 不重复加入）；
+  - `PRState.AllChecks` 保存同名多状态，`check-success` 等条件按“同名结果中任意一个匹配即满足”求值，与 Mergify 行为一致；
   - 配置需要时通过 GitHub GraphQL 查询 `reviewThreads` 未解决数量（分页上限）。
 
 ## Action 执行与队列状态机（`engine.go`）

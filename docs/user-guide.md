@@ -142,8 +142,9 @@ conditions:
 
 #### check 状态说明
 
-- 同名 check run 会取最新的一次（按 ID）；
-- commit status 的 context 如果没有对应 check run 会被合并进来；
+- 同名 check run / commit status 的全部结果都会保留；`check-success == xxx` 的含义是“同名 check 中有任意一个成功即满足”，与 Mergify 行为一致；
+- `check-failure` / `check-neutral` / `check-skipped` / `check-pending` 同理，检查同名结果中是否存在对应状态；
+- commit status 的 context 如果没有同名 check run 会被合并进来；
 - `success`、`neutral`、`skipped`、`pending`、`failure`（包括 `timed_out`、`cancelled`、`action_required`、`failure`、`error` 等）可以区分；
 - 不存在的 check 视为 `missing`，`check-success == xxx` 为 false。
 
@@ -225,12 +226,16 @@ pull_request_rules:
   6. merge API 失败时会出队并在 `Merge Queue` check 中显示具体错误，避免队头永久阻塞；
 - 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`。
 
+队列顺序与扫描：
+
+- 队列顺序按“第一次发现该 PR 满足条件”的先后排列；同一批扫描中按扫描顺序入队；
+- 与具体 PR 相关的事件（`pull_request`、`pull_request_review`、`check_run` 等）会先扫描该事件对应的 PR，再按 PR 号扫描其他 open PR；仓库级事件（push、status、定时扫描等）直接按 PR 号从小到大扫描 open PR；
+- 扫描顺序会转换为数据库中的入队时间顺序写入 `queue_entries`，队列处理时每步都从数据库读取队头，重启不丢失且不依赖进程内状态。
+
 当前限制：
 
 - `max_parallel_checks` 只支持 `1`；
-- `update_method` 只支持 `merge`；
-- **队列顺序暂定为入队时间升序、再按 PR 号升序**，最终排序规则属于待定设计项；
-- 队列状态保存在数据库中，重启不丢失。
+- `update_method` 只支持 `merge`。
 
 ### 多分支 backport
 

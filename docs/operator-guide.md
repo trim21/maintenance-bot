@@ -32,8 +32,10 @@
   - `status`
   - `push`
   - `issue_comment`（用于 `@maintenance-bot refresh` / `@maintenance-bot dequeue` 手动命令）
+  - `installation`（安装创建/删除时同步或清理仓库）
+  - `installation_repositories`（给已有安装添加/移除仓库时同步或清理仓库）
 - 事件由 GitHub 自动推送到 App 的 webhook URL，不需要为每个仓库单独创建 webhook。
-- 当前没有订阅 `installation` / `installation_repositories`；一个新仓库第一次发生上述事件时会被写入 `repos` 表并开始参与定时扫描。
+- 安装创建或新增仓库时，Bot 会通过 installation API 拉取仓库列表写入 `repos` 表并触发 rescan；卸载或移除仓库时清理对应 `repos`、队列、配置缓存和 check run 记录。即使没有收到安装事件，仓库第一次发生其他订阅事件时也会被写入 `repos` 表。
 
 ### Setup URL 与安装引导
 
