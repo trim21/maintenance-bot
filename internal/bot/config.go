@@ -18,13 +18,15 @@ type Config struct {
 	Concurrency   int
 	ScanInterval  time.Duration
 	ConfigPath    string
+	AppSlug       string
 }
 
 func LoadConfigFromEnv() (Config, error) {
 	cfg := Config{
 		Addr:         envOrDefault("ADDR", ":8080"),
-		DatabaseURL:  envOrDefault("DATABASE_URL", "data/rules.db"),
+		DatabaseURL:  envOrDefault("DATABASE_URL", "data/maintenance-bot.db"),
 		ConfigPath:   envOrDefault("CONFIG_PATH", ".github/maintenance-bot.yml"),
+		AppSlug:      envOrDefault("GITHUB_APP_SLUG", "maintenance-bot"),
 		Concurrency:  4,
 		ScanInterval: 5 * time.Minute,
 	}

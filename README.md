@@ -120,11 +120,17 @@ pull_request_rules:
   - 条件不再满足：受影响 check 仍在 pending/missing 时继续等；check 失败或条件确定不满足时出队。
 - 出队时移除 `queued_label`、加上 `dequeued_label`。队列状态保存在数据库中，重启不丢。
 
+## 安装与引导
+
+- 首页 `GET /` 提供 “Install on GitHub” 按钮，链接到 `https://github.com/apps/<GITHUB_APP_SLUG>/installations/new`。
+- 安装完成后 GitHub 会跳转到 App 设置里的 Setup URL；本项目提供 `GET /setup` 页面展示安装结果和下一步配置提示，Setup URL 配置为 `https://<host>/setup` 即可。
+- Webhook URL 配置为 `https://<host>/webhook`。README 也可以直接放安装链接引导用户到 GitHub 完成安装，无需额外后台或 OAuth 登录。
+
 ## 运行与配置
 
 ```sh
 go build -o maintenance-bot .
-DATABASE_URL=data/rules.db \
+DATABASE_URL=data/maintenance-bot.db \
 GITHUB_APP_ID=... \
 GITHUB_APP_PRIVATE_KEY="$(cat private-key.pem)" \
 GITHUB_WEBHOOK_SECRET=... \
@@ -139,10 +145,11 @@ GITHUB_WEBHOOK_SECRET=... \
 | `GITHUB_APP_ID` | 必填 | GitHub App ID |
 | `GITHUB_APP_PRIVATE_KEY` | 必填 | PEM 私钥，或 base64 编码后的 PEM |
 | `GITHUB_WEBHOOK_SECRET` | 必填 | Webhook secret |
-| `DATABASE_URL` | `data/rules.db` | SQLite 文件路径；`postgres://...`/`postgresql://...` 使用 PostgreSQL |
+| `DATABASE_URL` | `data/maintenance-bot.db` | SQLite 文件路径；`postgres://...`/`postgresql://...` 使用 PostgreSQL |
 | `CONCURRENCY` | `4` | 并发 worker 数 |
 | `SCAN_INTERVAL` | `5m` | 定时重扫间隔，`0` 关闭 |
 | `CONFIG_PATH` | `.github/maintenance-bot.yml` | 仓库内配置文件路径 |
+| `GITHUB_APP_SLUG` | `maintenance-bot` | 首页安装链接使用的 GitHub App slug |
 
 GitHub App 需要：
 

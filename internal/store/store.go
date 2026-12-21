@@ -40,7 +40,7 @@ type QueueEntry struct {
 
 func Open(dsn string) (*Store, error) {
 	if dsn == "" {
-		dsn = "data/rules.db"
+		dsn = "data/maintenance-bot.db"
 	}
 	driver := "sqlite"
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {

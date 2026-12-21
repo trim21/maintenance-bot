@@ -367,3 +367,43 @@ func TestDispatcherDedupAndRerun(t *testing.T) {
 	d.Stop()
 	d.Enqueue(Job{Key: "after-stop"})
 }
+
+func TestLandingAndSetupPages(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.cfg.AppSlug = "my-bot"
+	handler := s.Handler()
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / = %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("GET / content-type = %q", ct)
+	}
+	if !strings.Contains(rec.Body.String(), "https://github.com/apps/my-bot/installations/new") {
+		t.Fatalf("landing page missing install link: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/not-found", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /not-found = %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/setup?installation_id=12345&setup_action=install", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /setup = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "<code>12345</code>") || !strings.Contains(body, ".github/maintenance-bot.yml") {
+		t.Fatalf("setup page missing installation id or config hint: %s", body)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/setup?installation_id=%3Cscript%3Ealert(1)%3C/script%3E", nil))
+	if strings.Contains(rec.Body.String(), "<script>") {
+		t.Fatalf("setup page did not escape installation_id: %s", rec.Body.String())
+	}
+}

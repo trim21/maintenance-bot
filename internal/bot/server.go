@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"io"
 	"net/http"
 	"strings"
@@ -143,9 +144,69 @@ func NewServer(cfg Config, st *store.Store, engine *Engine) *Server {
 	return s
 }
 
+var (
+	indexPage = template.Must(template.New("index").Parse(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>maintenance-bot</title>
+</head>
+<body>
+  <h1>maintenance-bot</h1>
+  <p>GitHub pull request automation: labels, auto-merge and a custom merge queue.</p>
+  <p><a href="https://github.com/apps/{{.Slug}}/installations/new">Install on GitHub</a></p>
+  <p>After installing, add <code>.github/maintenance-bot.yml</code> to the repositories you want to manage.</p>
+</body>
+</html>
+`))
+	setupPage = template.Must(template.New("setup").Parse(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>maintenance-bot installed</title>
+</head>
+<body>
+  <h1>maintenance-bot installed</h1>
+  {{if .InstallationID}}<p>Installation ID: <code>{{.InstallationID}}</code></p>{{end}}
+  <p>Next step: add <code>.github/maintenance-bot.yml</code> to the repositories you want to manage.</p>
+  <p>See the <a href="https://github.com/trim21/maintenance-bot">README</a> for configuration and permissions.</p>
+</body>
+</html>
+`))
+)
+
+func (s *Server) appSlug() string {
+	if s.cfg.AppSlug != "" {
+		return s.cfg.AppSlug
+	}
+	return "maintenance-bot"
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = indexPage.Execute(w, map[string]string{"Slug": s.appSlug()})
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	installationID := r.URL.Query().Get("installation_id")
+	if installationID != "" {
+		log.Info().Str("installation_id", installationID).Str("action", r.URL.Query().Get("setup_action")).Msg("github app installed")
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = setupPage.Execute(w, map[string]string{"InstallationID": installationID})
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/webhook", s.handleWebhook)
+	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/setup", s.handleSetup)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
