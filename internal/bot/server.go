@@ -22,9 +22,10 @@ import (
 const maxWebhookBodyBytes = 5 << 20
 
 type Job struct {
-	Key    string
-	Repo   store.Repo
-	SyncPR int
+	Key       string
+	Repo      store.Repo
+	SyncPR    int
+	DequeuePR int
 }
 
 type Dispatcher struct {
@@ -222,11 +223,18 @@ func (s *Server) Stop() {
 }
 
 func (s *Server) handleJob(ctx context.Context, job Job) {
-	if err := s.engine.Rescan(ctx, &job.Repo, job.SyncPR); err != nil {
+	var err error
+	if job.DequeuePR > 0 {
+		err = s.engine.DequeuePR(ctx, &job.Repo, job.DequeuePR)
+	} else {
+		err = s.engine.Rescan(ctx, &job.Repo, job.SyncPR)
+	}
+	if err != nil {
 		log.Warn().Err(err).
 			Str("repo", job.Repo.FullName).
 			Int("sync_pr", job.SyncPR).
-			Msg("rescan failed")
+			Int("dequeue_pr", job.DequeuePR).
+			Msg("job failed")
 	}
 }
 
@@ -259,7 +267,20 @@ type webhookEnvelope struct {
 			Number int `json:"number"`
 		} `json:"pull_requests"`
 	} `json:"check_run"`
-	SHA string `json:"sha"`
+	Issue *struct {
+		Number      int         `json:"number"`
+		PullRequest interface{} `json:"pull_request"`
+	} `json:"issue"`
+	Comment *struct {
+		Body              string `json:"body"`
+		AuthorAssociation string `json:"author_association"`
+		User              *struct {
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"user"`
+	} `json:"comment"`
+	AuthorAssociation string `json:"author_association"`
+	SHA               string `json:"sha"`
 }
 
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
@@ -365,6 +386,10 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.engine.InvalidateConfig(repo.FullName)
+	case "issue_comment":
+		s.handleIssueComment(env, repo)
+		w.WriteHeader(http.StatusOK)
+		return
 	}
 	if s.engine != nil {
 		s.enqueueRescan(repo, syncPR)
@@ -372,9 +397,60 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+func (s *Server) handleIssueComment(env webhookEnvelope, repo store.Repo) {
+	if env.Issue == nil || env.Issue.PullRequest == nil || env.Issue.Number <= 0 || env.Comment == nil {
+		return
+	}
+	if env.Comment.User != nil && strings.EqualFold(env.Comment.User.Type, "Bot") {
+		return
+	}
+	association := env.Comment.AuthorAssociation
+	if association == "" {
+		association = env.AuthorAssociation
+	}
+	switch strings.ToUpper(association) {
+	case "OWNER", "MEMBER", "COLLABORATOR":
+	default:
+		return
+	}
+	command := parseBotCommand(env.Comment.Body, s.appSlug())
+	if command == "" || s.engine == nil {
+		return
+	}
+	switch command {
+	case "refresh":
+		s.enqueueRescan(repo, 0)
+	case "dequeue":
+		s.dispatcher.Enqueue(Job{
+			Key:       fmt.Sprintf("%s#dequeue:%d", repo.FullName, env.Issue.Number),
+			Repo:      repo,
+			DequeuePR: env.Issue.Number,
+		})
+	}
+}
+
+func parseBotCommand(body, appSlug string) string {
+	fields := strings.Fields(body)
+	if len(fields) < 2 {
+		return ""
+	}
+	mention := strings.ToLower(fields[0])
+	if mention != "@maintenance-bot" && mention != "@"+strings.ToLower(appSlug) {
+		return ""
+	}
+	switch strings.ToLower(strings.Trim(fields[1], ".,!?")) {
+	case "refresh":
+		return "refresh"
+	case "dequeue":
+		return "dequeue"
+	default:
+		return ""
+	}
+}
+
 func isRelevantEvent(eventType string) bool {
 	switch eventType {
-	case "pull_request", "pull_request_review", "check_run", "status", "push":
+	case "pull_request", "pull_request_review", "check_run", "status", "push", "issue_comment":
 		return true
 	default:
 		return false
