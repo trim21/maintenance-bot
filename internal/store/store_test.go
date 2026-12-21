@@ -105,6 +105,58 @@ func TestRepoAndQueueStore(t *testing.T) {
 	}
 }
 
+func TestQueueEntryOrderSameBatchAndDeletion(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now()
+	if _, err := st.Enqueue(ctx, "trim21/demo", "default", 5, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Enqueue(ctx, "trim21/demo", "default", 3, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Enqueue(ctx, "trim21/demo", "default", 10, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := st.ListQueueEntries(ctx, "trim21/demo", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 || entries[0].PRNumber != 3 || entries[1].PRNumber != 5 || entries[2].PRNumber != 10 {
+		t.Fatalf("queue order = %+v", entries)
+	}
+
+	repo := Repo{FullName: "trim21/demo", Owner: "trim21", Name: "demo", InstallationID: 42}
+	if err := st.UpsertRepo(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveCheckRunID(ctx, "trim21/demo", "sha-1", "Summary", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteReposByInstallation(ctx, 42); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetRepo(ctx, "trim21/demo"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("repo should be deleted, err=%v", err)
+	}
+	if entries, err := st.ListQueueEntries(ctx, "trim21/demo", "default"); err != nil || len(entries) != 0 {
+		t.Fatalf("queue entries after delete = %+v, %v", entries, err)
+	}
+	if _, ok, err := st.GetCheckRunID(ctx, "trim21/demo", "sha-1", "Summary"); err != nil || ok {
+		t.Fatalf("check run id after delete ok=%v err=%v", ok, err)
+	}
+
+	if err := st.UpsertRepo(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteRepos(ctx, []string{"trim21/demo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetRepo(ctx, "trim21/demo"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("repo should be deleted by name, err=%v", err)
+	}
+}
+
 func TestDeliveryStore(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

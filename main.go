@@ -175,7 +175,7 @@ func runCLI(args []string) {
 		}
 		return
 	}
-	if err := engine.Rescan(ctx, &repo, 0); err != nil {
+	if err := engine.Rescan(ctx, &repo, 0, 0); err != nil {
 		log.Fatal().Err(err).Str("repo", opts.Repo).Msg("rescan repository")
 	}
 }

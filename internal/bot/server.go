@@ -22,10 +22,15 @@ import (
 const maxWebhookBodyBytes = 5 << 20
 
 type Job struct {
-	Key       string
-	Repo      store.Repo
-	SyncPR    int
-	DequeuePR int
+	Key                  string
+	Repo                 store.Repo
+	FocusPR              int
+	NewCommitPR          int
+	DequeuePR            int
+	InstallationID       int64
+	SyncInstallationID   int64
+	RemoveInstallationID int64
+	RemoveRepos          []string
 }
 
 type Dispatcher struct {
@@ -224,16 +229,31 @@ func (s *Server) Stop() {
 
 func (s *Server) handleJob(ctx context.Context, job Job) {
 	var err error
-	if job.DequeuePR > 0 {
+	switch {
+	case job.SyncInstallationID > 0:
+		var repos []store.Repo
+		repos, err = s.engine.SyncInstallation(ctx, job.SyncInstallationID)
+		if err == nil {
+			for _, repo := range repos {
+				s.enqueueRescan(repo, 0, 0)
+			}
+		}
+	case job.RemoveInstallationID > 0:
+		err = s.engine.RemoveInstallation(ctx, job.RemoveInstallationID)
+	case len(job.RemoveRepos) > 0:
+		err = s.engine.RemoveRepos(ctx, job.RemoveRepos)
+	case job.DequeuePR > 0:
 		err = s.engine.DequeuePR(ctx, &job.Repo, job.DequeuePR)
-	} else {
-		err = s.engine.Rescan(ctx, &job.Repo, job.SyncPR)
+	default:
+		err = s.engine.Rescan(ctx, &job.Repo, job.FocusPR, job.NewCommitPR)
 	}
 	if err != nil {
 		log.Warn().Err(err).
 			Str("repo", job.Repo.FullName).
-			Int("sync_pr", job.SyncPR).
+			Int("focus_pr", job.FocusPR).
+			Int("new_commit_pr", job.NewCommitPR).
 			Int("dequeue_pr", job.DequeuePR).
+			Int64("installation_id", job.InstallationID).
 			Msg("job failed")
 	}
 }
@@ -281,6 +301,14 @@ type webhookEnvelope struct {
 	} `json:"comment"`
 	AuthorAssociation string `json:"author_association"`
 	SHA               string `json:"sha"`
+	RepositoriesAdded []struct {
+		FullName string `json:"full_name"`
+		Name     string `json:"name"`
+	} `json:"repositories_added"`
+	RepositoriesRemoved []struct {
+		FullName string `json:"full_name"`
+		Name     string `json:"name"`
+	} `json:"repositories_removed"`
 }
 
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
@@ -310,11 +338,28 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if env.Repository == nil || env.Installation == nil {
+	if !isRelevantEvent(eventType) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if !isRelevantEvent(eventType) {
+	isNew, err := s.store.MarkDelivery(r.Context(), deliveryID)
+	if err != nil {
+		log.Warn().Err(err).Str("delivery", deliveryID).Msg("delivery dedup failed")
+	}
+	if !isNew {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if eventType == "installation" || eventType == "installation_repositories" {
+		if env.Installation == nil || env.Installation.ID == 0 {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		s.handleInstallationEvents(eventType, env)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if env.Repository == nil || env.Installation == nil {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -359,26 +404,30 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isNew, err := s.store.MarkDelivery(r.Context(), deliveryID)
-	if err != nil {
-		log.Warn().Err(err).Str("delivery", deliveryID).Msg("delivery dedup failed")
-	}
-	if !isNew {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	// Every relevant event re-evaluates all open PRs of the repository: a CI
-	// event or a human review can make several PRs eligible for the queue at
-	// once, and the bot must discover all of them from fresh state.
-	syncPR := 0
+	// Every relevant event re-evaluates all open PRs of the repository. For
+	// PR-scoped events the target PR is scanned first; repository-wide events
+	// scan open PRs in ascending PR number order.
+	focusPR := 0
+	newCommitPR := 0
 	switch eventType {
 	case "pull_request":
+		focusPR = env.Number
+		if focusPR == 0 && env.PullRequest != nil {
+			focusPR = env.PullRequest.Number
+		}
 		if env.Action == "synchronize" {
-			syncPR = env.Number
-			if syncPR == 0 && env.PullRequest != nil {
-				syncPR = env.PullRequest.Number
-			}
+			newCommitPR = focusPR
+		}
+	case "pull_request_review":
+		if env.PullRequest != nil {
+			focusPR = env.PullRequest.Number
+		}
+		if focusPR == 0 {
+			focusPR = env.Number
+		}
+	case "check_run":
+		if env.CheckRun != nil && len(env.CheckRun.PullRequests) > 0 {
+			focusPR = env.CheckRun.PullRequests[0].Number
 		}
 	case "push":
 		if env.Ref != "refs/heads/"+defaultBranch {
@@ -392,9 +441,53 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.engine != nil {
-		s.enqueueRescan(repo, syncPR)
+		s.enqueueRescan(repo, focusPR, newCommitPR)
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) handleInstallationEvents(eventType string, env webhookEnvelope) {
+	installationID := env.Installation.ID
+	switch eventType {
+	case "installation":
+		switch env.Action {
+		case "created", "unsuspend", "new_permissions_accepted":
+			s.dispatcher.Enqueue(Job{
+				Key:                fmt.Sprintf("installation:%d:sync", installationID),
+				InstallationID:     installationID,
+				SyncInstallationID: installationID,
+			})
+		case "deleted":
+			s.dispatcher.Enqueue(Job{
+				Key:                  fmt.Sprintf("installation:%d:remove", installationID),
+				InstallationID:       installationID,
+				RemoveInstallationID: installationID,
+			})
+		}
+	case "installation_repositories":
+		if len(env.RepositoriesAdded) > 0 {
+			s.dispatcher.Enqueue(Job{
+				Key:                fmt.Sprintf("installation:%d:sync", installationID),
+				InstallationID:     installationID,
+				SyncInstallationID: installationID,
+			})
+		}
+		if len(env.RepositoriesRemoved) > 0 {
+			names := make([]string, 0, len(env.RepositoriesRemoved))
+			for _, repo := range env.RepositoriesRemoved {
+				if repo.FullName != "" {
+					names = append(names, repo.FullName)
+				}
+			}
+			if len(names) > 0 {
+				s.dispatcher.Enqueue(Job{
+					Key:            fmt.Sprintf("repos:remove:%s", strings.Join(names, ",")),
+					InstallationID: installationID,
+					RemoveRepos:    names,
+				})
+			}
+		}
+	}
 }
 
 func (s *Server) handleIssueComment(env webhookEnvelope, repo store.Repo) {
@@ -419,7 +512,7 @@ func (s *Server) handleIssueComment(env webhookEnvelope, repo store.Repo) {
 	}
 	switch command {
 	case "refresh":
-		s.enqueueRescan(repo, 0)
+		s.enqueueRescan(repo, env.Issue.Number, 0)
 	case "dequeue":
 		s.dispatcher.Enqueue(Job{
 			Key:       fmt.Sprintf("%s#dequeue:%d", repo.FullName, env.Issue.Number),
@@ -450,18 +543,19 @@ func parseBotCommand(body, appSlug string) string {
 
 func isRelevantEvent(eventType string) bool {
 	switch eventType {
-	case "pull_request", "pull_request_review", "check_run", "status", "push", "issue_comment":
+	case "pull_request", "pull_request_review", "check_run", "status", "push", "issue_comment", "installation", "installation_repositories":
 		return true
 	default:
 		return false
 	}
 }
 
-func (s *Server) enqueueRescan(repo store.Repo, syncPR int) {
+func (s *Server) enqueueRescan(repo store.Repo, focusPR, newCommitPR int) {
 	s.dispatcher.Enqueue(Job{
-		Key:    fmt.Sprintf("%s#rescan", repo.FullName),
-		Repo:   repo,
-		SyncPR: syncPR,
+		Key:         fmt.Sprintf("%s#rescan", repo.FullName),
+		Repo:        repo,
+		FocusPR:     focusPR,
+		NewCommitPR: newCommitPR,
 	})
 }
 
@@ -482,7 +576,7 @@ func (s *Server) RunScanner(ctx context.Context) {
 				continue
 			}
 			for _, repo := range repos {
-				s.enqueueRescan(repo, 0)
+				s.enqueueRescan(repo, 0, 0)
 			}
 			_ = s.store.CleanupDeliveries(ctx, 24*time.Hour)
 		}

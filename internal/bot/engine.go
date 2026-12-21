@@ -170,7 +170,66 @@ func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *stor
 }
 
 func (e *Engine) ProcessPR(ctx context.Context, repo *store.Repo, number int, newCommit bool) error {
-	return e.processPR(ctx, repo, number, newCommit, true)
+	return e.processPR(ctx, repo, number, newCommit, true, time.Now())
+}
+
+func (e *Engine) SyncInstallation(ctx context.Context, installationID int64) ([]store.Repo, error) {
+	cp, err := e.getClients(installationID)
+	if err != nil {
+		return nil, err
+	}
+	opts := &github.ListOptions{PerPage: 100}
+	var synced []store.Repo
+	for page := 0; page < 10; page++ {
+		result, resp, err := cp.rest.Apps.ListRepos(ctx, opts)
+		if err != nil {
+			return synced, fmt.Errorf("list installation %d repositories: %w", installationID, err)
+		}
+		if result != nil {
+			for _, ghRepo := range result.Repositories {
+				fullName := ghRepo.GetFullName()
+				if fullName == "" {
+					continue
+				}
+				owner := ghRepo.GetOwner().GetLogin()
+				name := ghRepo.GetName()
+				if owner == "" || name == "" {
+					parts := strings.SplitN(fullName, "/", 2)
+					if len(parts) == 2 {
+						owner, name = parts[0], parts[1]
+					}
+				}
+				defaultBranch := ghRepo.GetDefaultBranch()
+				if defaultBranch == "" {
+					defaultBranch = "master"
+				}
+				repo := store.Repo{
+					FullName:       fullName,
+					Owner:          owner,
+					Name:           name,
+					InstallationID: installationID,
+					DefaultBranch:  defaultBranch,
+				}
+				if err := e.store.UpsertRepo(ctx, repo); err != nil {
+					return synced, err
+				}
+				synced = append(synced, repo)
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	return synced, nil
+}
+
+func (e *Engine) RemoveRepos(ctx context.Context, fullNames []string) error {
+	return e.store.DeleteRepos(ctx, fullNames)
+}
+
+func (e *Engine) RemoveInstallation(ctx context.Context, installationID int64) error {
+	return e.store.DeleteReposByInstallation(ctx, installationID)
 }
 
 func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) error {
@@ -201,7 +260,7 @@ func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) er
 	return nil
 }
 
-func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, newCommit bool, runQueues bool) error {
+func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, newCommit bool, runQueues bool, enqueuedAt time.Time) error {
 	unlock := e.lockRepo(repo.FullName)
 	defer unlock()
 
@@ -357,7 +416,7 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Not queued", blockedReason, "neutral")
 			}
 		} else {
-			inserted, err := e.store.Enqueue(ctx, repo.FullName, queueAction.Name, number, time.Now())
+			inserted, err := e.store.Enqueue(ctx, repo.FullName, queueAction.Name, number, enqueuedAt)
 			if err != nil {
 				return err
 			}
@@ -590,10 +649,14 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			checkNames := rules.CollectCheckNames(fallbackRule.Conditions)
 			var failedChecks, waitingChecks []string
 			for _, checkName := range checkNames {
-				switch state.Checks[checkName] {
-				case rules.CheckFailure:
+				if state.HasCheckState(checkName, rules.CheckSuccess) {
+					continue
+				}
+				if state.HasCheckState(checkName, rules.CheckFailure) {
 					failedChecks = append(failedChecks, checkName)
-				case rules.CheckPending, rules.CheckMissing, "":
+					continue
+				}
+				if state.HasCheckState(checkName, rules.CheckPending) || state.HasCheckState(checkName, rules.CheckMissing) {
 					waitingChecks = append(waitingChecks, checkName)
 				}
 			}
@@ -685,7 +748,20 @@ func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, 
 	return nil
 }
 
-func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, synchronizedPR int) error {
+func buildScanOrder(numbers []int, focusPR int) []int {
+	ordered := make([]int, 0, len(numbers)+1)
+	if focusPR > 0 {
+		ordered = append(ordered, focusPR)
+	}
+	for _, number := range numbers {
+		if number != focusPR {
+			ordered = append(ordered, number)
+		}
+	}
+	return ordered
+}
+
+func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, focusPR, newCommitPR int) error {
 	cp, err := e.getClients(repo.InstallationID)
 	if err != nil {
 		return err
@@ -694,8 +770,11 @@ func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, synchronizedPR in
 	if err != nil {
 		return err
 	}
-	for _, number := range numbers {
-		if err := e.processPR(ctx, repo, number, number == synchronizedPR, false); err != nil {
+	ordered := buildScanOrder(numbers, focusPR)
+	batchTime := time.Now()
+	for i, number := range ordered {
+		enqueueAt := batchTime.Add(time.Duration(i))
+		if err := e.processPR(ctx, repo, number, number == newCommitPR, false, enqueueAt); err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("rescan pull request failed")
 		}
 	}

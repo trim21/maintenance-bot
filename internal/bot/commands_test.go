@@ -70,7 +70,7 @@ func TestIssueCommentCommands(t *testing.T) {
 		t.Fatalf("refresh status = %d", rec.Code)
 	}
 	job := receiveJob(t, jobs)
-	if job.Repo.FullName != "trim21/demo" || job.DequeuePR != 0 || job.SyncPR != 0 {
+	if job.Repo.FullName != "trim21/demo" || job.DequeuePR != 0 || job.FocusPR != 7 || job.NewCommitPR != 0 {
 		t.Fatalf("refresh job = %+v", job)
 	}
 
@@ -102,4 +102,51 @@ func TestIssueCommentCommands(t *testing.T) {
 		t.Fatalf("non-PR issue status = %d", rec.Code)
 	}
 	expectNoJob(t, jobs)
+}
+
+func TestInstallationEvents(t *testing.T) {
+	s, jobs := newTestServer(t)
+	handler := s.Handler()
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, signedRequest(t, s.secret, "installation", "inst-created", `{"action":"created","installation":{"id":123}}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("installation created status = %d", rec.Code)
+	}
+	job := receiveJob(t, jobs)
+	if job.SyncInstallationID != 123 || job.InstallationID != 123 {
+		t.Fatalf("installation created job = %+v", job)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, signedRequest(t, s.secret, "installation", "inst-deleted", `{"action":"deleted","installation":{"id":123}}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("installation deleted status = %d", rec.Code)
+	}
+	job = receiveJob(t, jobs)
+	if job.RemoveInstallationID != 123 || job.InstallationID != 123 {
+		t.Fatalf("installation deleted job = %+v", job)
+	}
+
+	added := `{"action":"added","installation":{"id":123},"repositories_added":[{"full_name":"trim21/newrepo","name":"newrepo"}],"repositories_removed":[]}`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, signedRequest(t, s.secret, "installation_repositories", "inst-repos-added", added))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("repos added status = %d", rec.Code)
+	}
+	job = receiveJob(t, jobs)
+	if job.SyncInstallationID != 123 {
+		t.Fatalf("repos added job = %+v", job)
+	}
+
+	removed := `{"action":"removed","installation":{"id":123},"repositories_added":[],"repositories_removed":[{"full_name":"trim21/oldrepo","name":"oldrepo"}]}`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, signedRequest(t, s.secret, "installation_repositories", "inst-repos-removed", removed))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("repos removed status = %d", rec.Code)
+	}
+	job = receiveJob(t, jobs)
+	if len(job.RemoveRepos) != 1 || job.RemoveRepos[0] != "trim21/oldrepo" || job.InstallationID != 123 {
+		t.Fatalf("repos removed job = %+v", job)
+	}
 }

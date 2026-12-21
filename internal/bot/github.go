@@ -374,6 +374,7 @@ func listOpenPRNumbers(ctx context.Context, rest *github.Client, owner, repo str
 		}
 		opts.Page = resp.NextPage
 	}
+	sort.Ints(numbers)
 	return numbers, nil
 }
 

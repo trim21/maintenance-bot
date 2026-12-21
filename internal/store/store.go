@@ -265,6 +265,39 @@ func (s *Store) ListPRQueueEntries(ctx context.Context, repo string, pr int) ([]
 	return entries, nil
 }
 
+func (s *Store) DeleteRepos(ctx context.Context, fullNames []string) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete repos tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, fullName := range fullNames {
+		if fullName == "" {
+			continue
+		}
+		for _, table := range []string{"queue_entries", "repo_configs", "check_runs"} {
+			if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM "+table+" WHERE repo = ?"), fullName); err != nil {
+				return fmt.Errorf("delete %s rows for %s: %w", table, fullName, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM repos WHERE repo = ?"), fullName); err != nil {
+			return fmt.Errorf("delete repo %s: %w", fullName, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete repos: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) DeleteReposByInstallation(ctx context.Context, installationID int64) error {
+	var names []string
+	if err := s.db.SelectContext(ctx, &names, s.rebind("SELECT repo FROM repos WHERE installation_id = ?"), installationID); err != nil {
+		return fmt.Errorf("list repos for installation %d: %w", installationID, err)
+	}
+	return s.DeleteRepos(ctx, names)
+}
+
 func (s *Store) GetCheckRunID(ctx context.Context, repo, headSHA, name string) (int64, bool, error) {
 	var id int64
 	err := s.db.GetContext(ctx, &id, s.rebind(

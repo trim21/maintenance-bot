@@ -44,12 +44,12 @@ func TestVerifySignature(t *testing.T) {
 }
 
 func TestIsRelevantEvent(t *testing.T) {
-	for _, ev := range []string{"pull_request", "pull_request_review", "check_run", "status", "push"} {
+	for _, ev := range []string{"pull_request", "pull_request_review", "check_run", "status", "push", "issue_comment", "installation", "installation_repositories"} {
 		if !isRelevantEvent(ev) {
 			t.Fatalf("%q should be relevant", ev)
 		}
 	}
-	for _, ev := range []string{"ping", "issues", "installation", ""} {
+	for _, ev := range []string{"ping", "issues", ""} {
 		if isRelevantEvent(ev) {
 			t.Fatalf("%q should not be relevant", ev)
 		}
@@ -199,7 +199,7 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("pull_request = %d", rec.Code)
 	}
 	job := receiveJob(t, jobs)
-	if job.SyncPR != 0 || job.Repo.FullName != "trim21/demo" || job.Repo.InstallationID != 123 || job.Repo.DefaultBranch != "main" {
+	if job.FocusPR != 7 || job.NewCommitPR != 0 || job.Repo.FullName != "trim21/demo" || job.Repo.InstallationID != 123 || job.Repo.DefaultBranch != "main" {
 		t.Fatalf("job = %+v", job)
 	}
 	if _, err := s.store.GetRepo(context.Background(), "trim21/demo"); err != nil {
@@ -221,7 +221,7 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("synchronize = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.SyncPR != 7 {
+	if job.FocusPR != 7 || job.NewCommitPR != 7 {
 		t.Fatalf("synchronize job = %+v", job)
 	}
 
@@ -232,7 +232,7 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("review = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.SyncPR != 0 || job.Repo.FullName != "trim21/demo" {
+	if job.FocusPR != 8 || job.Repo.FullName != "trim21/demo" {
 		t.Fatalf("review job = %+v", job)
 	}
 
@@ -245,7 +245,7 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("check_run = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.SyncPR != 0 || job.Repo.FullName != "trim21/demo" {
+	if job.FocusPR != 9 || job.Repo.FullName != "trim21/demo" {
 		t.Fatalf("check_run job = %+v", job)
 	}
 
@@ -257,7 +257,7 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("check_run commit = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.SyncPR != 0 || job.Repo.FullName != "trim21/demo" {
+	if job.FocusPR != 0 || job.Repo.FullName != "trim21/demo" {
 		t.Fatalf("check_run commit job = %+v", job)
 	}
 
@@ -269,7 +269,7 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.SyncPR != 0 || job.Repo.FullName != "trim21/demo" {
+	if job.FocusPR != 0 || job.Repo.FullName != "trim21/demo" {
 		t.Fatalf("status job = %+v", job)
 	}
 
@@ -281,7 +281,7 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("push = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.Repo.FullName != "trim21/demo" || job.SyncPR != 0 {
+	if job.Repo.FullName != "trim21/demo" || job.FocusPR != 0 {
 		t.Fatalf("push job = %+v", job)
 	}
 	stored, err := s.store.GetRepo(context.Background(), "trim21/demo")
@@ -314,28 +314,28 @@ func TestDispatcherDedupAndRerun(t *testing.T) {
 	finished := make(chan Job, 8)
 	d := NewDispatcher(ctx, 1, func(_ context.Context, job Job) {
 		started <- job
-		if job.Key == "k1" && job.SyncPR == 1 {
+		if job.Key == "k1" && job.FocusPR == 1 {
 			<-release
 		}
 		finished <- job
 	})
 
-	base := Job{Key: "k1", Repo: store.Repo{FullName: "o/r"}, SyncPR: 1}
+	base := Job{Key: "k1", Repo: store.Repo{FullName: "o/r"}, FocusPR: 1}
 	d.Enqueue(base)
 	first := receiveJob(t, started)
-	if first.SyncPR != 1 {
+	if first.FocusPR != 1 {
 		t.Fatalf("first job = %+v", first)
 	}
 
 	// Same key while active is rerun; different key is queued.
-	d.Enqueue(Job{Key: "k1", Repo: store.Repo{FullName: "o/r"}, SyncPR: 2})
-	d.Enqueue(Job{Key: "k2", Repo: store.Repo{FullName: "o/r"}, SyncPR: 3})
+	d.Enqueue(Job{Key: "k1", Repo: store.Repo{FullName: "o/r"}, FocusPR: 2})
+	d.Enqueue(Job{Key: "k2", Repo: store.Repo{FullName: "o/r"}, FocusPR: 3})
 	close(release)
 
 	got := map[int]bool{}
 	for i := 0; i < 3; i++ {
 		job := receiveJob(t, finished)
-		got[job.SyncPR] = true
+		got[job.FocusPR] = true
 	}
 	if !got[1] || !got[2] || !got[3] {
 		t.Fatalf("finished jobs = %v", got)

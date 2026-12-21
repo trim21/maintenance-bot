@@ -79,3 +79,41 @@ func TestProcessPRValidatesConfigWhenDefaultBranchHasNoConfig(t *testing.T) {
 		t.Fatalf("check head sha = %q", checks[0].HeadSHA)
 	}
 }
+
+func TestSyncInstallationRepositories(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet && req.URL.Path == "/installation/repositories" {
+			return jsonHTTPResponse(req, http.StatusOK, `{"total_count":2,"repositories":[
+				{"name":"demo","full_name":"trim21/demo","default_branch":"main","owner":{"login":"trim21"}},
+				{"name":"other","full_name":"trim21/other","default_branch":"master","owner":{"login":"trim21"}}
+			]}`), nil
+		}
+		return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(st, nil, ".github/maintenance-bot.yml")
+	engine.tokenClient = &clientPair{rest: rest}
+	repos, err := engine.SyncInstallation(ctx, 123)
+	if err != nil {
+		t.Fatalf("SyncInstallation: %v", err)
+	}
+	if len(repos) != 2 {
+		t.Fatalf("synced repos = %+v", repos)
+	}
+	stored, err := st.GetRepo(ctx, "trim21/demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.InstallationID != 123 || stored.DefaultBranch != "main" {
+		t.Fatalf("stored repo = %+v", stored)
+	}
+}
