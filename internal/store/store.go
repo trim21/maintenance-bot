@@ -117,6 +117,14 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			fetched_at BIGINT NOT NULL,
 			PRIMARY KEY (repo, commit_sha, path)
 		)`,
+		`CREATE TABLE IF NOT EXISTS check_runs (
+			repo TEXT NOT NULL,
+			head_sha TEXT NOT NULL,
+			name TEXT NOT NULL,
+			check_run_id BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			PRIMARY KEY (repo, head_sha, name)
+		)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -241,6 +249,43 @@ func (s *Store) RemovePR(ctx context.Context, repo string, pr int) error {
 	), repo, pr)
 	if err != nil {
 		return fmt.Errorf("remove PR from queues: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ListPRQueueEntries(ctx context.Context, repo string, pr int) ([]QueueEntry, error) {
+	var entries []QueueEntry
+	err := s.db.SelectContext(ctx, &entries, s.rebind(
+		`SELECT repo, queue_name, pr_number, enqueued_at FROM queue_entries
+		 WHERE repo = ? AND pr_number = ? ORDER BY queue_name`,
+	), repo, pr)
+	if err != nil {
+		return nil, fmt.Errorf("list PR queue entries: %w", err)
+	}
+	return entries, nil
+}
+
+func (s *Store) GetCheckRunID(ctx context.Context, repo, headSHA, name string) (int64, bool, error) {
+	var id int64
+	err := s.db.GetContext(ctx, &id, s.rebind(
+		`SELECT check_run_id FROM check_runs WHERE repo = ? AND head_sha = ? AND name = ?`,
+	), repo, headSHA, name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("get check run id: %w", err)
+	}
+	return id, true, nil
+}
+
+func (s *Store) SaveCheckRunID(ctx context.Context, repo, headSHA, name string, id int64) error {
+	_, err := s.db.ExecContext(ctx, s.rebind(
+		`INSERT INTO check_runs (repo, head_sha, name, check_run_id, updated_at) VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT (repo, head_sha, name) DO UPDATE SET check_run_id = excluded.check_run_id, updated_at = excluded.updated_at`,
+	), repo, headSHA, name, id, time.Now().Unix())
+	if err != nil {
+		return fmt.Errorf("save check run id: %w", err)
 	}
 	return nil
 }

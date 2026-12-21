@@ -20,6 +20,7 @@ type PRState struct {
 	Number int
 
 	Title      string
+	HeadSHA    string
 	BaseBranch string
 	HeadBranch string
 	Author     string

@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/trim21/maintenance-bot/internal/store"
 )
 
 type checkRunPayload struct {
@@ -78,7 +81,12 @@ func runCheckPRConfig(t *testing.T, changedFiles []string, contentStatus int, co
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkPRConfig(context.Background(), rest, "o", "r", 1, "headsha", ".github/maintenance-bot.yml"); err != nil {
+	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := checkPRConfig(context.Background(), rest, st, "o/r", "o", "r", 1, "headsha", ".github/maintenance-bot.yml"); err != nil {
 		t.Fatalf("checkPRConfig: %v", err)
 	}
 	return checks, nil

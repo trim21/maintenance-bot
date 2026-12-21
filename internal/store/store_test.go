@@ -149,3 +149,40 @@ func TestConfigCacheStore(t *testing.T) {
 		t.Fatalf("old cache should be pruned, ok=%v err=%v", ok, err)
 	}
 }
+
+func TestCheckRunAndPRQueueStore(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	if id, ok, err := st.GetCheckRunID(ctx, "trim21/demo", "sha-1", "Summary"); err != nil || ok || id != 0 {
+		t.Fatalf("empty check run id = %d, %v, %v", id, ok, err)
+	}
+	if err := st.SaveCheckRunID(ctx, "trim21/demo", "sha-1", "Summary", 11); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok, err := st.GetCheckRunID(ctx, "trim21/demo", "sha-1", "Summary"); err != nil || !ok || id != 11 {
+		t.Fatalf("check run id = %d, %v, %v", id, ok, err)
+	}
+	if err := st.SaveCheckRunID(ctx, "trim21/demo", "sha-1", "Summary", 12); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok, err := st.GetCheckRunID(ctx, "trim21/demo", "sha-1", "Summary"); err != nil || !ok || id != 12 {
+		t.Fatalf("updated check run id = %d, %v, %v", id, ok, err)
+	}
+	if err := st.SaveCheckRunID(ctx, "trim21/demo", "sha-2", "Summary", 21); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok, _ := st.GetCheckRunID(ctx, "trim21/demo", "sha-1", "Summary"); !ok || id != 12 {
+		t.Fatalf("old sha id = %d, %v", id, ok)
+	}
+
+	if _, err := st.Enqueue(ctx, "trim21/demo", "default", 5, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Enqueue(ctx, "trim21/demo", "renovate", 5, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := st.ListPRQueueEntries(ctx, "trim21/demo", 5)
+	if err != nil || len(entries) != 2 || entries[0].QueueName != "default" || entries[1].QueueName != "renovate" {
+		t.Fatalf("PR queue entries = %+v, %v", entries, err)
+	}
+}

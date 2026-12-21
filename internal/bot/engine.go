@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,9 @@ type Engine struct {
 	cfgMu    sync.Mutex
 	cfgCache map[string]cachedConfig
 
+	reqMu    sync.Mutex
+	reqCache map[string]cachedRequirements
+
 	clientMu    sync.Mutex
 	clientCache map[int64]*clientPair
 	tokenClient *clientPair
@@ -51,6 +55,7 @@ func NewEngine(st *store.Store, clients githubapp.ClientCreator, configPath stri
 		clients:     clients,
 		configPath:  configPath,
 		cfgCache:    make(map[string]cachedConfig),
+		reqCache:    make(map[string]cachedRequirements),
 		clientCache: make(map[int64]*clientPair),
 	}
 }
@@ -88,6 +93,9 @@ func (e *Engine) InvalidateConfig(fullName string) {
 	e.cfgMu.Lock()
 	delete(e.cfgCache, fullName)
 	e.cfgMu.Unlock()
+	e.reqMu.Lock()
+	clear(e.reqCache)
+	e.reqMu.Unlock()
 }
 
 func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *store.Repo) (*rules.Config, error) {
@@ -165,6 +173,34 @@ func (e *Engine) ProcessPR(ctx context.Context, repo *store.Repo, number int, ne
 	return e.processPR(ctx, repo, number, newCommit, true)
 }
 
+func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) error {
+	unlock := e.lockRepo(repo.FullName)
+	defer unlock()
+	cp, err := e.getClients(repo.InstallationID)
+	if err != nil {
+		return err
+	}
+	cfg, err := e.loadConfig(ctx, cp.rest, repo)
+	if errors.Is(err, ErrConfigNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	state, _, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, repo.Owner, repo.Name, number)
+	if err != nil {
+		return err
+	}
+	removed, err := e.removeFromQueues(ctx, repo, cp, cfg, state, number, "Dequeued by maintainer command.")
+	if err != nil {
+		return err
+	}
+	if !removed {
+		e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Not queued", "This pull request is not in a merge queue.", "neutral")
+	}
+	return nil
+}
+
 func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, newCommit bool, runQueues bool) error {
 	unlock := e.lockRepo(repo.FullName)
 	defer unlock()
@@ -173,16 +209,30 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 	if err != nil {
 		return err
 	}
+	owner, name := repo.Owner, repo.Name
+
 	cfg, err := e.loadConfig(ctx, cp.rest, repo)
 	if errors.Is(err, ErrConfigNotFound) {
-		log.Debug().Str("repo", repo.FullName).Str("path", e.configPath).Msg("config not found, skip")
+		log.Debug().Str("repo", repo.FullName).Str("path", e.configPath).Msg("config not found, skip rule evaluation")
+		// A repository may not have a config on its default branch yet. PRs that
+		// introduce or modify the config still need configuration validation.
+		pr, _, getErr := cp.rest.PullRequests.Get(ctx, owner, name, number)
+		if getErr != nil {
+			if !isNotFound(getErr) {
+				log.Warn().Err(getErr).Str("repo", repo.FullName).Int("pr", number).Msg("get pull request for config check failed")
+			}
+			return nil
+		}
+		if headSHA := pr.GetHead().GetSHA(); headSHA != "" {
+			if _, checkErr := checkPRConfig(ctx, cp.rest, e.store, repo.FullName, owner, name, number, headSHA, e.configPath); checkErr != nil {
+				log.Warn().Err(checkErr).Str("repo", repo.FullName).Int("pr", number).Msg("check PR config failed")
+			}
+		}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-
-	owner, name := repo.Owner, repo.Name
 
 	state, pr, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, owner, name, number)
 	if err != nil {
@@ -209,12 +259,16 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 	}
 
 	evaluated := rules.EvaluateRules(cfg, state)
-	if headSHA := pr.GetHead().GetSHA(); headSHA != "" {
-		if err := checkPRConfig(ctx, cp.rest, owner, name, number, headSHA, e.configPath); err != nil {
-			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("check PR config failed")
+	headSHA := pr.GetHead().GetSHA()
+	configStatus := configCheckNotChanged
+	if headSHA != "" {
+		var checkErr error
+		configStatus, checkErr = checkPRConfig(ctx, cp.rest, e.store, repo.FullName, owner, name, number, headSHA, e.configPath)
+		if checkErr != nil {
+			log.Warn().Err(checkErr).Str("repo", repo.FullName).Int("pr", number).Msg("check PR config failed")
 		}
 		title, summary := rules.RenderSummary(evaluated)
-		if err := createSummaryCheck(ctx, cp.rest, owner, name, headSHA, title, summary); err != nil {
+		if err := createSummaryCheck(ctx, cp.rest, e.store, repo.FullName, owner, name, headSHA, title, summary); err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("create summary check run failed")
 		}
 	}
@@ -273,43 +327,89 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 		}
 	}
 
+	blockedReason := ""
+	if configStatus == configCheckInvalid {
+		blockedReason = "Configuration check failed; fix `.github/maintenance-bot.yml` before merging."
+	}
+	if blockedReason == "" && state.Draft {
+		blockedReason = "Pull request is a draft."
+	}
+	var requirements branchRequirements
+	if blockedReason == "" && (queueAction != nil || mergeAction != nil) {
+		req, reqErr := e.getBranchRequirements(ctx, cp.rest, repo, state.BaseBranch)
+		if reqErr != nil {
+			log.Warn().Err(reqErr).Str("repo", repo.FullName).Str("branch", state.BaseBranch).Msg("read branch requirements failed")
+		} else {
+			requirements = req
+			if req.RequiredApprovingReviews > len(state.ApprovedBy) {
+				blockedReason = fmt.Sprintf("Branch ruleset requires %d approving review(s), current %d.", req.RequiredApprovingReviews, len(state.ApprovedBy))
+			}
+		}
+	}
+
 	if queueAction != nil {
-		inserted, err := e.store.Enqueue(ctx, repo.FullName, queueAction.Name, number, time.Now())
-		if err != nil {
-			return err
-		}
-		if inserted {
-			log.Info().
-				Str("repo", repo.FullName).
-				Int("pr", number).
-				Str("queue", queueAction.Name).
-				Msg("pull request enqueued")
-		}
-		mq := cfg.MergeQueue
-		if mq.DequeuedLabel != "" {
-			if err := removeLabels(ctx, cp.rest, owner, name, number, []string{mq.DequeuedLabel}, state.Labels); err != nil {
+		if blockedReason != "" {
+			removed, err := e.removeFromQueues(ctx, repo, cp, cfg, state, number, blockedReason)
+			if err != nil {
 				return err
 			}
-		}
-		if mq.QueuedLabel != "" {
-			if err := addLabels(ctx, cp.rest, owner, name, number, []string{mq.QueuedLabel}, state.Labels); err != nil {
+			if !removed {
+				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Not queued", blockedReason, "neutral")
+			}
+		} else {
+			inserted, err := e.store.Enqueue(ctx, repo.FullName, queueAction.Name, number, time.Now())
+			if err != nil {
 				return err
 			}
+			if inserted {
+				log.Info().
+					Str("repo", repo.FullName).
+					Int("pr", number).
+					Str("queue", queueAction.Name).
+					Msg("pull request enqueued")
+			}
+			mq := cfg.MergeQueue
+			if mq.DequeuedLabel != "" {
+				if err := removeLabels(ctx, cp.rest, owner, name, number, []string{mq.DequeuedLabel}, state.Labels); err != nil {
+					return err
+				}
+			}
+			if mq.QueuedLabel != "" {
+				if err := addLabels(ctx, cp.rest, owner, name, number, []string{mq.QueuedLabel}, state.Labels); err != nil {
+					return err
+				}
+			}
+			position := e.queuePosition(ctx, repo.FullName, queueAction.Name, number)
+			summary := fmt.Sprintf("Queued in `%s`", queueAction.Name)
+			if position != "" {
+				summary += fmt.Sprintf(" at position %s", position)
+			}
+			e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Queued", summary+".", "neutral")
 		}
 	} else if mergeAction != nil {
-		if state.Conflict || pr.Mergeable == nil || !*pr.Mergeable {
+		switch {
+		case blockedReason != "":
+			log.Debug().
+				Str("repo", repo.FullName).
+				Int("pr", number).
+				Str("reason", blockedReason).
+				Msg("rule matched but pull request is blocked")
+			e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Not merged", blockedReason, "neutral")
+		case state.Conflict || pr.Mergeable == nil || !*pr.Mergeable:
 			log.Debug().
 				Str("repo", repo.FullName).
 				Int("pr", number).
 				Bool("conflict", state.Conflict).
 				Msg("rule matched but pull request is not mergeable yet")
-		} else {
-			method := mergeAction.Method
-			if method == "" {
-				method = "merge"
-			}
-			if err := mergePR(ctx, cp.rest, owner, name, number, method, pr.GetHead().GetSHA()); err != nil {
+			e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Waiting for mergeability", "Pull request is not currently mergeable.", "neutral")
+		default:
+			method, methodErr := resolveMergeMethod(mergeAction.Method, requirements)
+			if methodErr != nil {
+				log.Warn().Err(methodErr).Str("repo", repo.FullName).Int("pr", number).Msg("cannot merge pull request")
+				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Not merged", methodErr.Error(), "neutral")
+			} else if err := mergePR(ctx, cp.rest, owner, name, number, method, headSHA); err != nil {
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("direct merge failed")
+				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Merge failed", err.Error(), "neutral")
 			} else {
 				log.Info().
 					Str("repo", repo.FullName).
@@ -322,6 +422,7 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 				if cfg.MergeQueue.QueuedLabel != "" && state.Labels[cfg.MergeQueue.QueuedLabel] {
 					_ = removeLabels(ctx, cp.rest, owner, name, number, []string{cfg.MergeQueue.QueuedLabel}, state.Labels)
 				}
+				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Merged", fmt.Sprintf("Merged with merge method `%s`.", method), "neutral")
 			}
 		}
 	}
@@ -330,6 +431,53 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 		return e.processQueues(ctx, repo, cp, cfg)
 	}
 	return nil
+}
+
+func (e *Engine) updateQueueCheck(ctx context.Context, rest *github.Client, repo *store.Repo, headSHA, title, summary, conclusion string) {
+	if headSHA == "" {
+		return
+	}
+	if err := upsertCheckRun(ctx, rest, e.store, repo.FullName, repo.Owner, repo.Name, headSHA, checkRunMergeQueue, title, summary, conclusion); err != nil {
+		log.Warn().Err(err).Str("repo", repo.FullName).Str("sha", headSHA).Msg("update merge queue check run failed")
+	}
+}
+
+func (e *Engine) queuePosition(ctx context.Context, repoFullName, queue string, pr int) string {
+	entries, err := e.store.ListQueueEntries(ctx, repoFullName, queue)
+	if err != nil {
+		return ""
+	}
+	for i, entry := range entries {
+		if entry.PRNumber == pr {
+			return fmt.Sprintf("%d of %d", i+1, len(entries))
+		}
+	}
+	return ""
+}
+
+func (e *Engine) removeFromQueues(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, state *rules.PRState, prNumber int, reason string) (bool, error) {
+	entries, err := e.store.ListPRQueueEntries(ctx, repo.FullName, prNumber)
+	if err != nil {
+		return false, err
+	}
+	if len(entries) == 0 {
+		return false, nil
+	}
+	if err := e.store.RemovePR(ctx, repo.FullName, prNumber); err != nil {
+		return false, err
+	}
+	if cfg.MergeQueue.QueuedLabel != "" && state.Labels[cfg.MergeQueue.QueuedLabel] {
+		if err := removeLabels(ctx, cp.rest, repo.Owner, repo.Name, prNumber, []string{cfg.MergeQueue.QueuedLabel}, state.Labels); err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("failed to remove queued label")
+		}
+	}
+	if cfg.MergeQueue.DequeuedLabel != "" {
+		if err := addLabels(ctx, cp.rest, repo.Owner, repo.Name, prNumber, []string{cfg.MergeQueue.DequeuedLabel}, state.Labels); err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("failed to add dequeued label")
+		}
+	}
+	e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Removed from queue", reason, "neutral")
+	return true, nil
 }
 
 func (e *Engine) processQueues(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config) error {
@@ -375,6 +523,37 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			if err := e.store.Dequeue(ctx, repo.FullName, queueName, prNumber); err != nil {
 				return err
 			}
+			e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Removed from queue", "Pull request was closed.", "neutral")
+			continue
+		}
+
+		if state.Draft {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Pull request is a draft."); err != nil {
+				return err
+			}
+			continue
+		}
+
+		configStatus, checkErr := checkPRConfig(ctx, cp.rest, e.store, repo.FullName, owner, name, prNumber, state.HeadSHA, e.configPath)
+		if checkErr != nil {
+			log.Warn().Err(checkErr).Str("repo", repo.FullName).Int("pr", prNumber).Msg("check PR config failed")
+		}
+		if configStatus == configCheckInvalid {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Configuration check failed."); err != nil {
+				return err
+			}
+			continue
+		}
+
+		requirements, reqErr := e.getBranchRequirements(ctx, cp.rest, repo, state.BaseBranch)
+		if reqErr != nil {
+			log.Warn().Err(reqErr).Str("repo", repo.FullName).Str("branch", state.BaseBranch).Msg("read branch requirements failed")
+		}
+		if requirements.RequiredApprovingReviews > len(state.ApprovedBy) {
+			reason := fmt.Sprintf("Branch ruleset requires %d approving review(s), current %d.", requirements.RequiredApprovingReviews, len(state.ApprovedBy))
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, reason); err != nil {
+				return err
+			}
 			continue
 		}
 
@@ -394,67 +573,78 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			}
 		}
 
+		if state.Conflict {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Pull request has conflicts."); err != nil {
+				return err
+			}
+			continue
+		}
+
 		if matchedRule == nil {
 			if fallbackRule == nil {
-				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber); err != nil {
-					return err
-				}
-				continue
-			}
-			if state.Conflict {
-				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber); err != nil {
+				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "No rule for this queue matches anymore."); err != nil {
 					return err
 				}
 				continue
 			}
 			checkNames := rules.CollectCheckNames(fallbackRule.Conditions)
-			failed := false
-			waiting := false
+			var failedChecks, waitingChecks []string
 			for _, checkName := range checkNames {
 				switch state.Checks[checkName] {
 				case rules.CheckFailure:
-					failed = true
+					failedChecks = append(failedChecks, checkName)
 				case rules.CheckPending, rules.CheckMissing, "":
-					waiting = true
+					waitingChecks = append(waitingChecks, checkName)
 				}
 			}
-			if failed {
-				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber); err != nil {
+			if len(failedChecks) > 0 {
+				reason := fmt.Sprintf("Checks failed: %s.", strings.Join(failedChecks, ", "))
+				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, reason); err != nil {
 					return err
 				}
 				continue
 			}
-			if waiting {
+			if len(waitingChecks) > 0 {
+				e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Waiting for checks", fmt.Sprintf("Waiting for checks: %s.", strings.Join(waitingChecks, ", ")), "neutral")
 				return nil
 			}
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Queue conditions are not satisfied."); err != nil {
 				return err
 			}
 			continue
 		}
 
-		if state.Conflict {
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber); err != nil {
-				return err
-			}
-			continue
-		}
 		if state.CommitsBehind > 0 {
-			if err := updatePRBranch(ctx, cp.rest, owner, name, prNumber, pr.GetHead().GetSHA()); err != nil {
+			if err := updatePRBranch(ctx, cp.rest, owner, name, prNumber, state.HeadSHA); err != nil {
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("update pull request branch failed")
-			} else {
-				log.Info().Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("updated pull request branch, waiting for checks")
+				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, fmt.Sprintf("Failed to update branch: %v", err)); err != nil {
+					return err
+				}
+				continue
 			}
+			log.Info().Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("updated pull request branch, waiting for checks")
+			e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Updating branch", "Merged base branch into the pull request branch; waiting for checks.", "neutral")
 			return nil
 		}
 		if pr.Mergeable == nil || !*pr.Mergeable {
+			e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Waiting for mergeability", "GitHub has not confirmed that the pull request is mergeable yet.", "neutral")
 			return nil
 		}
 
-		method := qrule.EffectiveMergeMethod()
-		if err := mergePR(ctx, cp.rest, owner, name, prNumber, method, pr.GetHead().GetSHA()); err != nil {
+		method, methodErr := resolveMergeMethod(qrule.MergeMethod, requirements)
+		if methodErr != nil {
+			log.Warn().Err(methodErr).Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("cannot resolve merge method")
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, methodErr.Error()); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := mergePR(ctx, cp.rest, owner, name, prNumber, method, state.HeadSHA); err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("queue merge failed")
-			return nil
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, fmt.Sprintf("Merge failed: %v", err)); err != nil {
+				return err
+			}
+			continue
 		}
 		log.Info().
 			Str("repo", repo.FullName).
@@ -470,11 +660,12 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("failed to remove queued label")
 			}
 		}
+		e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Merged", fmt.Sprintf("Merged with merge method `%s`.", method), "neutral")
 	}
 	return nil
 }
 
-func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, queueName string, state *rules.PRState, prNumber int) error {
+func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, queueName string, state *rules.PRState, prNumber int, reason string) error {
 	if err := e.store.Dequeue(ctx, repo.FullName, queueName, prNumber); err != nil {
 		return err
 	}
@@ -488,7 +679,9 @@ func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, 
 			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("failed to add dequeued label")
 		}
 	}
-	log.Info().Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("pull request dequeued")
+	log.Info().Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Str("reason", reason).Msg("pull request dequeued")
+	summary := fmt.Sprintf("Removed from `%s`: %s", queueName, reason)
+	e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Removed from queue", summary, "neutral")
 	return nil
 }
 
