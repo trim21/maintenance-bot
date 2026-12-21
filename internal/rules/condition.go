@@ -243,18 +243,17 @@ type checkCondition struct {
 }
 
 func (c *checkCondition) Evaluate(st *PRState) bool {
-	state := st.checkState(c.name)
 	switch c.kind {
 	case "check-success":
-		return state == CheckSuccess
+		return st.HasCheckState(c.name, CheckSuccess)
 	case "check-failure":
-		return state == CheckFailure
+		return st.HasCheckState(c.name, CheckFailure)
 	case "check-neutral":
-		return state == CheckNeutral
+		return st.HasCheckState(c.name, CheckNeutral)
 	case "check-skipped":
-		return state == CheckSkipped
+		return st.HasCheckState(c.name, CheckSkipped)
 	case "check-pending":
-		return state == CheckPending
+		return st.HasCheckState(c.name, CheckPending)
 	}
 	return false
 }

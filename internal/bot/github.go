@@ -77,7 +77,6 @@ func fetchPRState(ctx context.Context, rest *github.Client, v4 *githubv4.Client,
 		Closed:     pr.GetState() == "closed",
 		CreatedAt:  pr.GetCreatedAt().Time,
 		Now:        time.Now(),
-		Checks:     make(map[string]rules.CheckState),
 	}
 	for _, l := range pr.Labels {
 		if name := l.GetName(); name != "" {
@@ -107,7 +106,7 @@ func fetchPRState(ctx context.Context, rest *github.Client, v4 *githubv4.Client,
 	if err != nil {
 		return nil, nil, err
 	}
-	state.Checks = checks
+	state.AllChecks = checks
 
 	if cfg != nil && cfg.NeedsReviewThreads() && v4 != nil {
 		unresolved, err := fetchUnresolvedThreads(ctx, v4, owner, repo, number)
@@ -173,12 +172,8 @@ func fetchReviewers(ctx context.Context, rest *github.Client, owner, repo string
 	return approved, changesRequested, nil
 }
 
-func fetchChecks(ctx context.Context, rest *github.Client, owner, repo, sha string) (map[string]rules.CheckState, error) {
-	type runInfo struct {
-		id    int64
-		state rules.CheckState
-	}
-	runs := make(map[string]runInfo)
+func fetchChecks(ctx context.Context, rest *github.Client, owner, repo, sha string) (map[string][]rules.CheckState, error) {
+	states := make(map[string][]rules.CheckState)
 	filterAll := "all"
 	opts := &github.ListCheckRunsOptions{Filter: &filterAll, ListOptions: github.ListOptions{PerPage: 100}}
 	for page := 0; page < 5; page++ {
@@ -191,21 +186,12 @@ func fetchChecks(ctx context.Context, rest *github.Client, owner, repo, sha stri
 			if name == "" {
 				continue
 			}
-			id := run.GetID()
-			if old, ok := runs[name]; ok && old.id > id {
-				continue
-			}
-			runs[name] = runInfo{id: id, state: checkRunState(run)}
+			states[name] = append(states[name], checkRunState(run))
 		}
 		if resp == nil || resp.NextPage == 0 {
 			break
 		}
 		opts.Page = resp.NextPage
-	}
-
-	states := make(map[string]rules.CheckState, len(runs))
-	for name, info := range runs {
-		states[name] = info.state
 	}
 
 	statusOpts := &github.ListOptions{PerPage: 100}
@@ -221,8 +207,8 @@ func fetchChecks(ctx context.Context, rest *github.Client, owner, repo, sha stri
 				continue
 			}
 			seenStatus[name] = true
-			if _, exists := states[name]; !exists {
-				states[name] = commitStatusState(status.GetState())
+			if len(states[name]) == 0 {
+				states[name] = []rules.CheckState{commitStatusState(status.GetState())}
 			}
 		}
 		if resp == nil || resp.NextPage == 0 {

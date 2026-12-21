@@ -153,6 +153,29 @@ func TestConditionEvaluation(t *testing.T) {
 	}
 }
 
+func TestCheckSuccessAnySameName(t *testing.T) {
+	st := &PRState{
+		AllChecks: map[string][]CheckState{
+			"test":     {CheckFailure, CheckSuccess},
+			"onlyfail": {CheckFailure},
+		},
+	}
+	cond := mustParseConditions(t, "- check-success == test\n- check-failure == test")
+	if !cond.Evaluate(st) {
+		t.Fatalf("check-success should be true when any same-name check succeeded")
+	}
+	if mustParseConditions(t, "- check-success == onlyfail").Evaluate(st) {
+		t.Fatalf("check-success should be false for only failing check")
+	}
+	if mustParseConditions(t, "- check-success == missing-anyway").Evaluate(st) {
+		t.Fatalf("check-success should be false for missing check")
+	}
+	legacy := &PRState{Checks: map[string]CheckState{"test": CheckSuccess}}
+	if !mustParseConditions(t, "- check-success == test").Evaluate(legacy) {
+		t.Fatalf("legacy single check state should still work")
+	}
+}
+
 func TestConditionWithZeroNowAndNilChecks(t *testing.T) {
 	st := &PRState{}
 	cond := mustParseConditions(t, "- check-success == lint\n- conflict")

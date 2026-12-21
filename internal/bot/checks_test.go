@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/trim21/maintenance-bot/internal/rules"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
 
@@ -61,5 +63,45 @@ func TestUpsertCheckRunUpdatesExistingRun(t *testing.T) {
 	}
 	if id, ok, err := st.GetCheckRunID(ctx, "o/r", "sha1", "Summary"); err != nil || !ok || id != 77 {
 		t.Fatalf("stored check run id = %d, %v, %v", id, ok, err)
+	}
+}
+
+func TestFetchChecksKeepsAllSameNameStates(t *testing.T) {
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/repos/o/r/commits/sha1/check-runs"):
+			body := `{"total_count":2,"check_runs":[
+				{"id":1,"name":"test","status":"completed","conclusion":"failure"},
+				{"id":2,"name":"test","status":"completed","conclusion":"success"}
+			]}`
+			return jsonHTTPResponse(req, http.StatusOK, body), nil
+		case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/repos/o/r/commits/sha1/statuses"):
+			return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+		default:
+			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+		}
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	states, err := fetchChecks(context.Background(), rest, "o", "r", "sha1")
+	if err != nil {
+		t.Fatalf("fetchChecks: %v", err)
+	}
+	if len(states["test"]) != 2 {
+		t.Fatalf("states = %+v", states)
+	}
+	hasFailure, hasSuccess := false, false
+	for _, state := range states["test"] {
+		switch state {
+		case rules.CheckFailure:
+			hasFailure = true
+		case rules.CheckSuccess:
+			hasSuccess = true
+		}
+	}
+	if !hasFailure || !hasSuccess {
+		t.Fatalf("expected both failure and success states, got %+v", states)
 	}
 }

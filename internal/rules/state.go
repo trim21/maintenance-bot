@@ -37,17 +37,32 @@ type PRState struct {
 	ChangesRequestedBy []string
 	UnresolvedThreads  int
 	Checks             map[string]CheckState
+	AllChecks          map[string][]CheckState
+}
+
+func (s *PRState) CheckStates(name string) []CheckState {
+	if len(s.AllChecks[name]) > 0 {
+		return s.AllChecks[name]
+	}
+	if s.Checks != nil {
+		if state, ok := s.Checks[name]; ok && state != "" {
+			return []CheckState{state}
+		}
+	}
+	return []CheckState{CheckMissing}
+}
+
+func (s *PRState) HasCheckState(name string, want CheckState) bool {
+	for _, state := range s.CheckStates(name) {
+		if state == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *PRState) checkState(name string) CheckState {
-	if s.Checks == nil {
-		return CheckMissing
-	}
-	state, ok := s.Checks[name]
-	if !ok || state == "" {
-		return CheckMissing
-	}
-	return state
+	return s.CheckStates(name)[0]
 }
 
 // CollectCheckNames returns the check names referenced by a condition tree.
