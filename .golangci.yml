@@ -1,0 +1,13 @@
+version: "2"
+
+linters:
+  disable:
+    - errcheck
+  enable:
+    - revive
+  settings:
+    revive:
+      rules:
+        # Same job as errcheck, but deferred calls are not reported: their
+        # errors are conventionally ignored (kisielk/errcheck#77).
+        - name: unhandled-error
