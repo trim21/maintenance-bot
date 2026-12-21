@@ -1,0 +1,245 @@
+# maintenance-bot 用户文档
+
+本文面向安装并使用 `maintenance-bot` 的仓库用户，说明如何编写仓库内的规则配置。
+
+## 配置文件
+
+配置文件放在仓库默认分支的 `.github/maintenance-bot.yml`。
+
+- 每次 PR 相关事件、CI 事件、push 到默认分支和定时扫描时都会重新读取配置；
+- 配置最大 64 KiB、最多 200 条规则、单条规则最多 100 个条件、逻辑嵌套深度最多 16；
+- 配置解析失败时会记录日志并跳过该仓库的本次处理，不会执行一半规则；
+- 配置文件不存在时该仓库会被跳过。
+
+## 示例
+
+```yaml
+merge_queue:
+  max_parallel_checks: 1
+  queued_label: "ci:queued"
+  dequeued_label: "ci:dequeued"
+
+queue_rules:
+  - name: default
+    update_method: merge
+    # merge_method: squash   # 默认 merge
+
+pull_request_rules:
+  - name: label conflicts
+    conditions:
+      - conflict
+    actions:
+      label:
+        toggle:
+          - conflict
+
+  - name: automatic merge
+    conditions:
+      - base == master
+      - "#commits-behind == 0"
+      - or:
+          - "#approved-reviews-by >= 1"
+          - label == ci:auto-merge
+      - not:
+          and:
+            - "head =* renovate/lockfile-maintenance-*"
+            - "created-at > 24h ago"
+      - check-success == ci-checks
+    actions:
+      queue:
+        name: default
+```
+
+## 条件语法
+
+`conditions` 是列表，列表内所有条件隐式 AND。复杂逻辑用 YAML map 表示：
+
+```yaml
+conditions:
+  - base == master
+  - or:
+      - "#approved-reviews-by >= 1"
+      - label == ci:auto-merge
+  - not:
+      and:
+        - "head =* renovate/lockfile-maintenance-*"
+        - "created-at > 24h ago"
+```
+
+也支持字符串简写 `not conflict`。
+
+### 运算符
+
+| 运算符 | 含义 |
+| --- | --- |
+| `==` / `!=` | 相等 / 不等 |
+| `>` / `>=` / `<` / `<=` | 数值或时间比较 |
+| `=~` / `!~` | RE2 正则，**整串匹配**；`(?i)` 等内联 flag 可用 |
+| `=*` / `!*` | glob，整串匹配：`*` 匹配任意字符（含 `/`），`?` 匹配单字符 |
+
+- 字符串值里含空格时加引号，例如 `title =~ "(?i).*\\[wip\\].*"`；
+- 以 `#` 开头的字段名在 YAML 中需要加引号；
+- 正则使用 Go RE2 引擎，线性时间；`=~` 是整串匹配，做子串匹配需要自己写 `.*`；
+- glob 也是整串匹配，`head =* renovate/lockfile-maintenance-*` 会匹配整个 head 分支名。
+
+### 字段
+
+| 字段 | 含义 |
+| --- | --- |
+| `base`、`head`、`author`、`title` | PR 字符串字段 |
+| `label` | PR 是否带某标签；`==`/`!=` 判断存在性；`=~`/`=*` 匹配任意标签名 |
+| `conflict`、`draft`、`merged`、`closed` | 布尔条件，直接写字段名；取反用 `not` |
+| `#commits-behind` | head 落后 base 的提交数 |
+| `#approved-reviews-by` | 当前批准 review 的作者数 |
+| `#changes-requested-reviews-by` | 当前 request changes review 的作者数 |
+| `#review-threads-unresolved` | 未解决的 review thread 数（通过 GraphQL 查询） |
+| `created-at` | 相对创建时间，如 `created-at > 24h ago` 表示 PR 年龄超过 24 小时；支持 `d`/`h`/`m`/`s` 和 `HH:MM[:SS]` |
+| `check-success` / `check-failure` / `check-neutral` / `check-skipped` / `check-pending` | 指定 check run 或 commit status 的最新状态 |
+
+#### check 状态说明
+
+- 同名 check run 会取最新的一次（按 ID）；
+- commit status 的 context 如果没有对应 check run 会被合并进来；
+- `success`、`neutral`、`skipped`、`pending`、`failure`（包括 `timed_out`、`cancelled`、`action_required`、`failure`、`error` 等）可以区分；
+- 不存在的 check 视为 `missing`，`check-success == xxx` 为 false。
+
+#### created-at 说明
+
+`created-at > 24h ago` 表示“PR 创建时间早于 24 小时前”，即年龄大于 24 小时；`created-at <= 48:00 ago` 表示年龄不超过 48 小时。
+
+## Action
+
+### `label`
+
+支持：
+
+```yaml
+actions:
+  label:
+    add:
+      - ci:auto-merge
+    remove:
+      - waiting-approval
+    toggle:
+      - conflict
+    remove_all: false
+```
+
+语义：
+
+- 规则条件匹配时，执行 `add`、`remove`、`toggle` 的添加部分；`remove_all: true` 会移除当前 PR 所有标签；
+- `toggle` 规则在条件**不匹配**时，会自动移除该规则 `toggle` 列表里的标签，用来维持“标签反映条件状态”；
+- 标签不存在时 GitHub 的添加标签 API 会创建它（自动分配颜色）；
+- 只有当前 PR 没有该标签时才调用添加，只有存在时才调用删除，避免重复 API 请求。
+
+> 注意：避免两条规则分别反复 add/remove 同一个标签，否则每次变更都会重新触发评估，可能互相覆盖。
+
+### `merge`
+
+```yaml
+actions:
+  merge:
+    method: squash   # merge / squash / rebase，默认 merge
+```
+
+条件匹配、PR 可合并（非 conflict、GitHub `mergeable == true`）时直接调用合并 API。由于没有经过队列，条件里通常应包含 `#commits-behind == 0`。
+
+### `queue`
+
+```yaml
+merge_queue:
+  max_parallel_checks: 1
+  queued_label: "ci:queued"
+  dequeued_label: "ci:dequeued"
+
+queue_rules:
+  - name: default
+    update_method: merge   # 目前只支持 merge
+    # merge_method: squash
+
+pull_request_rules:
+  - name: automatic merge
+    conditions:
+      - base == master
+      - "#approved-reviews-by >= 1"
+      - check-success == ci-checks
+    actions:
+      queue:
+        name: default
+```
+
+队列行为：
+
+- 队列里可以同时有多个 PR，但同一队列同一时间只处理队头 PR；
+- 规则匹配后 PR 入队，并加上 `queued_label`、移除 `dequeued_label`；
+- 队头处理流程：
+  1. 若 PR 与 base 冲突，出队；
+  2. 若 `#commits-behind > 0`，调用 GitHub update-branch 把 base 合并进 head，等待新 head 的 CI；
+  3. 规则条件重新满足且 PR mergeable 时，按 `merge_method` 合并，继续处理下一个 PR；
+  4. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等；如果 check 失败或条件确定不满足，出队并处理下一个；
+- 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`。
+
+当前限制：
+
+- `max_parallel_checks` 只支持 `1`；
+- `update_method` 只支持 `merge`；
+- **队列顺序暂定为入队时间升序、再按 PR 号升序**，最终排序规则属于待定设计项；
+- 队列状态保存在数据库中，重启不丢失。
+
+### 多分支 backport
+
+多分支维护仓库的 backport 由仓库自己的 GitHub Action（例如 `korthout/backport-action`）处理；`maintenance-bot` 负责 label、自动合并和队列。
+
+## 常见配置模式
+
+### 只给冲突 PR 打标签
+
+```yaml
+pull_request_rules:
+  - name: label conflicts
+    conditions:
+      - conflict
+    actions:
+      label:
+        toggle:
+          - conflict
+```
+
+### 依赖升级 PR 自动打 auto-merge 标签
+
+```yaml
+pull_request_rules:
+  - name: label dependency updates
+    conditions:
+      - or:
+          - author == renovate[bot]
+          - author == dependabot[bot]
+      - label == dependencies
+      - label != ci:manual-merge
+    actions:
+      label:
+        add:
+          - ci:auto-merge
+```
+
+### 直接 squash 合并
+
+```yaml
+pull_request_rules:
+  - name: automatic squash merge
+    conditions:
+      - base == master
+      - "#commits-behind == 0"
+      - or:
+          - "#approved-reviews-by >= 1"
+          - label == ci:auto-merge
+      - check-success == lint
+      - check-success == test
+    actions:
+      merge:
+        method: squash
+```
+
+## 配置文件位置
+
+`maintenance-bot` 只读取默认分支上的 `.github/maintenance-bot.yml`。配置中的 `pull_request_rules` 支持的条件和 action 以本文档为准。

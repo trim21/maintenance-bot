@@ -1,0 +1,146 @@
+# maintenance-bot 部署与运维文档
+
+本文面向部署和运营 `maintenance-bot` 的人员。
+
+## 1. 注册 GitHub App
+
+在 GitHub 的 Developer settings 创建一个 GitHub App（一个进程只对应一个 GitHub App；多个 App 请分别部署）。
+
+### 权限
+
+至少授予：
+
+| 权限 | 级别 | 用途 |
+| --- | --- | --- |
+| Contents | Read | 读取默认分支上的 `.github/maintenance-bot.yml` |
+| Pull requests | Read and write | 读取/更新 PR、合并 PR、调用 update-branch |
+| Issues | Read and write | 给 PR 添加/删除 label（GitHub label API 属于 Issues 权限） |
+| Checks | Read | 读取 check run 状态 |
+| Commit statuses | Read | 读取 commit status |
+| Metadata | Read | GitHub App 必需基础权限 |
+
+### Webhook 与事件
+
+- **Webhook URL**：`https://<host>/webhook`
+- **Webhook secret**：随机字符串，配置到环境变量 `GITHUB_WEBHOOK_SECRET`
+- 订阅事件：
+  - `pull_request`
+  - `pull_request_review`
+  - `check_run`
+  - `status`
+  - `push`
+- 事件由 GitHub 自动推送到 App 的 webhook URL，不需要为每个仓库单独创建 webhook。
+- 当前没有订阅 `installation` / `installation_repositories`；一个新仓库第一次发生上述事件时会被写入 `repos` 表并开始参与定时扫描。
+
+### Setup URL 与安装引导
+
+- **Setup URL**：`https://<host>/setup`
+- 服务提供 `GET /` 首页，显示 “Install on GitHub” 按钮，链接为 `https://github.com/apps/<GITHUB_APP_SLUG>/installations/new`；
+- 服务提供 `GET /setup`，接收 `installation_id` 并展示安装结果和下一步添加配置文件的提示；
+- 不需要自建 OAuth 登录或用户后台。README、首页或其他渠道可以直接放 GitHub App 安装链接引导用户到 GitHub 完成安装。
+
+### 多用户 / 多 installation
+
+- 同一个 GitHub App 可以被多个用户/组织安装，每个 installation 有独立的 `installation_id`；
+- 每个事件都带 `installation.id`，服务按 installation 换取并缓存短期 token，不同 installation 的权限互相隔离；
+- `repos` 表记录仓库对应的 `installation_id`，读取配置、抓取 PR 状态和定时扫描都使用该 installation token；
+- 同一进程只需要配置一套 App 凭据；多个 GitHub App 建议分开部署。
+
+## 2. 构建与镜像
+
+本项目的 Dockerfile 不在镜像内编译二进制：CI 在 runner 上用 Go 工具链编译静态二进制，再把二进制复制进镜像。
+
+本地构建镜像示例：
+
+```sh
+mkdir -p dist/linux-amd64
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -ldflags='-s -w' \
+  -o dist/linux-amd64/maintenance-bot .
+docker build -t maintenance-bot:local .
+```
+
+- CI（`.github/workflows/ci.yaml`）包含 lint、test、go build、二进制构建和 `docker build`；
+- Docker 工作流（`.github/workflows/docker.yml`）在 push 到 `master` 或 `v*` tag 时构建并推送 `ghcr.io/<owner>/<repo>`，tag 为 `latest`/版本号以及 `sha-<commit>`；
+- 基础镜像使用 `gcr.io/distroless/static-debian13`（固定 digest）。
+
+## 3. 运行
+
+```sh
+DATABASE_URL=data/maintenance-bot.db \
+GITHUB_APP_ID=123456 \
+GITHUB_APP_PRIVATE_KEY="$(cat private-key.pem)" \
+GITHUB_WEBHOOK_SECRET=... \
+GITHUB_APP_SLUG=maintenance-bot \
+./maintenance-bot
+```
+
+Docker 运行示例：
+
+```sh
+docker run -d --name maintenance-bot \
+  -p 8080:8080 \
+  -v maintenance-bot-data:/data \
+  -e GITHUB_APP_ID=... \
+  -e GITHUB_APP_PRIVATE_KEY="$(cat private-key.pem)" \
+  -e GITHUB_WEBHOOK_SECRET=... \
+  -e GITHUB_APP_SLUG=maintenance-bot \
+  -e DATABASE_URL=/data/maintenance-bot.db \
+  ghcr.io/trim21/maintenance-bot:latest
+```
+
+> 镜像默认工作目录为 `/`，默认 `DATABASE_URL=data/maintenance-bot.db` 会写入 `/data/maintenance-bot.db`，与 `VOLUME /data` 对应。也可以显式传入绝对路径。
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ADDR` | `:8080` | HTTP 监听地址 |
+| `GITHUB_APP_ID` | 必填 | GitHub App ID |
+| `GITHUB_APP_PRIVATE_KEY` | 必填 | PEM 私钥，或 base64 编码后的 PEM |
+| `GITHUB_WEBHOOK_SECRET` | 必填 | Webhook secret |
+| `DATABASE_URL` | `data/maintenance-bot.db` | SQLite 文件路径；`postgres://...` 或 `postgresql://...` 使用 PostgreSQL |
+| `CONCURRENCY` | `4` | worker 并发数 |
+| `SCAN_INTERVAL` | `5m` | 定时重扫间隔，`0` 关闭 |
+| `CONFIG_PATH` | `.github/maintenance-bot.yml` | 仓库内配置文件路径 |
+| `GITHUB_APP_SLUG` | `maintenance-bot` | 首页安装链接使用的 GitHub App slug |
+
+## 4. 数据库
+
+启动时自动建表（SQLite 和 PostgreSQL 通用）：
+
+- `deliveries`：webhook delivery ID 去重；
+- `repos`：见过的仓库、owner、name、`installation_id`、默认分支、更新时间；
+- `queue_entries`：PR 入队记录（repo、queue_name、pr_number、enqueued_at）。
+
+SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。PostgreSQL 直接使用 DSN，支持多实例并发。
+
+## 5. 健康检查与日志
+
+- `GET /healthz` 返回 `200 ok`，可用于探活；
+- 日志使用 `rs/zerolog` 输出结构化 JSON/文本日志；
+- 常见日志关键字：
+  - `config not found, skip`：仓库没有配置文件，正常跳过；
+  - `parse config ...`：配置解析失败，需要检查 `.github/maintenance-bot.yml`；
+  - `pull request enqueued` / `pull request dequeued`：队列状态变化；
+  - `rescan pull request failed` / `job failed`：GitHub API 调用或任务失败；
+  - `update pull request branch failed` / `queue merge failed` / `direct merge failed`：合并或更新分支失败。
+
+## 6. 安全与限额
+
+- 配置来自租户仓库，按不可信输入处理：
+  - 配置大小上限 64 KiB、规则数上限 200、单规则条件数上限 100、嵌套深度上限 16；
+  - 条件只解析成受控的 `Condition` 树；
+  - 正则和 glob 在解析时编译成 RE2（线性时间），不会出现回溯爆炸；
+  - check runs/statuses/reviews/review threads 分页都有上限；
+- webhook 请求有 5 MiB body 限制，并校验 `X-Hub-Signature-256` HMAC；
+- 同一仓库的任务通过仓库锁串行执行，避免并发合并/改标签冲突；
+- 同一个事件 delivery ID 在数据库中只处理一次。
+
+## 7. 常见问题
+
+- **webhook 返回 401**：`GITHUB_WEBHOOK_SECRET` 与 GitHub App 设置不一致，或代理修改了请求体。
+- **安装后仓库还没被扫描**：当前只在收到仓库事件或首次 push/PR 事件后写入 `repos` 表；安装后等待该仓库的任意一个订阅事件即可。
+- **合并总是失败**：检查 App 权限（Pull requests write、Issues write）、仓库分支保护规则、GitHub API 返回错误日志。
+- **SQLite 权限错误**：确保容器/进程对 `DATABASE_URL` 所在目录有写权限（Docker 挂载 `/data` 时使用 `/data/maintenance-bot.db`）。
+- **没有收到 webhook**：确认 GitHub App 的 Webhook URL 可从公网访问、已勾选所需事件、App 已安装到对应仓库。

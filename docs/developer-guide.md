@@ -1,0 +1,151 @@
+# maintenance-bot 开发文档
+
+本文面向修改 `maintenance-bot` 代码的开发者。
+
+## 代码结构
+
+```text
+main.go                    启动入口：加载配置、数据库、GitHub App Client、HTTP Server
+internal/
+  rules/                   自包含的规则引擎
+    config.go              YAML 配置解析、校验、队列规则
+    condition.go           Condition 接口树、条件解析与求值
+    state.go               PRState 快照与 CheckState
+    condition_test.go      条件引擎测试
+    config_test.go         配置解析测试
+  bot/                     GitHub 集成与运行逻辑
+    config.go              环境变量配置
+    github.go              REST/GraphQL 拉取 PRState、label、merge、update branch
+    engine.go              规则执行、label/merge/queue 状态机、rescan
+    server.go              HTTP 路由、webhook 验签/去重、Dispatcher
+    server_test.go         webhook/worker/页面测试
+  store/                   数据库层（SQLite / PostgreSQL）
+    store.go               schema、repo、queue、delivery 操作
+    store_test.go          存储测试
+```
+
+## 事件处理流程
+
+1. **Webhook 入口**（`server.go`）
+   - 读取 body（上限 5 MiB），用 `X-Hub-Signature-256` 校验 HMAC；
+   - 解析通用 envelope，取得 `installation.id`、`repository.{full_name,owner,name,default_branch}`；
+   - 忽略非订阅事件和非默认分支 push；
+   - `repos` 表 upsert（记录 `installation_id` 等信息）；
+   - 用 `X-GitHub-Delivery` 在 `deliveries` 表去重；
+   - 把 `repo#rescan` 任务放入 `Dispatcher`（若 `pull_request` action 是 `synchronize`，附带 `SyncPR`）。
+
+2. **Dispatcher / worker**（`server.go`）
+   - 条件变量任务队列，按 key 去重：同一 key 等待中只保留一个；执行中再次入队会记录 rerun，执行完后补跑一次；
+   - worker 调用 `Engine.Rescan`。
+
+3. **仓库级 Rescan**（`engine.go`）
+   - 获取该仓库 installation 的 REST/GraphQL client；
+   - 读取并缓存 `.github/maintenance-bot.yml`（默认 1 分钟缓存，push 到默认分支会失效）；
+   - 列出所有 open PR，逐个执行 `processPR(..., runQueues=false)`：
+     - 重新拉取 PR 最新状态；
+     - 构建 `PRState`；
+     - 求值所有规则；
+     - 执行 label action；
+     - 入队 queue 或直接 merge；
+   - 所有 open PR 评估完后统一执行 `processQueues`，确保一次触发能发现并加入所有符合条件的 PR。
+
+4. **定时扫描与 push**
+   - `RunScanner` 每隔 `SCAN_INTERVAL` 列出 `repos` 表并 enqueue rescan；
+   - push 到默认分支也会失效配置缓存并触发 rescan；
+   - 当前忽略 `installation` / `installation_repositories` 事件，仓库通过首次订阅事件进入 `repos` 表。
+
+## 规则引擎（`internal/rules`）
+
+### Condition 接口
+
+```go
+type Condition interface {
+    Evaluate(st *PRState) bool
+    String() string
+}
+```
+
+- `AndCondition` / `OrCondition` 持有 `[]Condition`，按顺序短路；
+- `NotCondition` 包装单个子条件；
+- 叶子节点：
+  - `boolCondition`：`conflict` / `draft` / `merged` / `closed`；
+  - `comparisonCondition`：数值计数、字符串、`label`、`created-at` 的比较/正则/glob；
+  - `checkCondition`：check 状态判断。
+- YAML 解析流程：`ParseConditionList` 把列表作为隐式 AND；map 的 `and`/`or`/`not` 递归构造成组合节点；字符串条件由 `parseConditionString` 解析成叶子节点。
+- 运算符语义：
+  - `==`/`!=`：字符串或数值相等；
+  - `>`/`>=`/`<`/`<=`：数值或 `created-at` 的年龄比较（`created-at > 24h ago` 表示年龄大于 24h）；
+  - `=~`/`!~`：Go RE2 正则，编译时包成 `^(?:...)$` 实现整串匹配；
+  - `=*`/`!*`：glob 编译成锚定正则（`*`→`.*`、`?`→`.`、其余 quote）；
+  - `!~`/`!*` 在解析时转换成 `NotCondition`；
+- `PRState` 是不可变快照，求值期间不会调用 GitHub API；所有 check、review、review thread 数据在求值前一次性抓取。
+
+### 配置解析
+
+- `ParseConfig` 限制配置大小、规则数、条件数，校验 queue 名称和 merge/update method；
+- `Config.NeedsReviewThreads()` 决定是否额外查询 GraphQL review threads。
+
+### PRState 构建（`internal/bot/github.go`）
+
+- `fetchPRState`：
+  - 获取 PR 详情；`Mergeable == nil` 时等待 500ms 重试一次；
+  - `CompareCommits(baseSHA, headSHA)` 得到 `BehindBy` 作为 `CommitsBehind`；
+  - `ListReviews` 按用户取最新非 `COMMENTED` 状态统计批准数 / request changes 数；
+  - `ListCheckRunsForRef`（分页上限）取每个 name 最新 ID 的 check run；再合并 `ListStatuses`（每个 context 最新一条）；
+  - 配置需要时通过 GitHub GraphQL 查询 `reviewThreads` 未解决数量（分页上限）。
+
+## Action 执行与队列状态机（`engine.go`）
+
+- 所有规则先在同一个 `PRState` 快照上求值，得到 `matched` 结果；
+- label action：
+  - 匹配规则：`remove_all` → `remove` → `add` → `toggle` 添加；
+  - 不匹配规则：移除该规则 `toggle` 列表中的标签；
+  - 每次 API 调用后更新内存 labels，避免重复操作；
+- 匹配的规则里若存在 queue action：入队并维护 `queued_label`/`dequeued_label`；
+  如果同时没有 queue action 而存在 merge action：检查 `Mergeable` 后调用 merge API（带 head SHA 防并发改动）；
+- `processQueues` 对每个队列调用 `processQueue`：
+  - 按 `queue_entries` 的 `enqueued_at ASC, pr_number ASC` 取队头；
+  - 重新抓取队头 PR 的最新状态；
+  - 查找该队列的匹配规则：
+    - 冲突 → 出队；
+    - `CommitsBehind > 0` → `UpdateBranch` 把 base 合并进 head，然后返回等待新 CI；
+    - mergeable 且条件满足 → 用队列规则的 `merge_method` 合并，清理 `queued_label`，循环处理下一个；
+    - 条件不满足：若引用的 check 有 failure → 出队；若 pending/missing → 等待；否则（确定不满足）→ 出队；
+  - 出队时删除队列表记录、移除 `queued_label`、添加 `dequeued_label`；
+  - 每轮最多迭代 50 次，避免异常情况下无限循环。
+
+## 测试与检查
+
+```sh
+go test ./...
+go test -race ./...
+go test -cover ./...
+go vet ./...
+golangci-lint run
+```
+
+- `internal/rules` 是规则引擎的核心测试覆盖区域（当前约 90%），覆盖运算符、嵌套逻辑、glob/正则、check 状态、时间条件、配置校验和限制；
+- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队、Dispatcher 去重/rerun、首页与 setup 页面；
+- `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery 读写。
+
+## 修改指南
+
+### 新增条件字段
+
+1. 在 `PRState` 增加字段并在 `fetchPRState` 中填充（注意分页/API 上限）；
+2. 在 `parseConditionString` 的字段 switch 中增加解析校验；
+3. 在对应 `Evaluate` 分支实现比较；
+4. 在 `docs/user-guide.md` 增加字段说明，并在 `condition_test.go` 补充用例。
+
+### 新增 action
+
+1. 在 `Actions` 结构体和 YAML 解析中增加字段；
+2. 在 `engine.go` 中拿到 `matched` 结果后执行；注意幂等/去重与标签、队列状态的交互；
+3. 增加测试并更新用户/开发文档。
+
+### 队列排序
+
+队列当前按 `queue_entries.enqueued_at ASC, pr_number ASC` 排序。调整排序时修改：
+- 入队时间写入或新增排序字段；
+- `store.ListQueueEntries` 的 `ORDER BY`；
+- 用户/运维文档说明。
