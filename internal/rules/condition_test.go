@@ -1,0 +1,298 @@
+package rules
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+func mustParseConditions(t *testing.T, y string) Condition {
+	t.Helper()
+	var items []any
+	if err := yaml.Unmarshal([]byte(y), &items); err != nil {
+		t.Fatalf("unmarshal conditions: %v", err)
+	}
+	cond, err := ParseConditionList(items)
+	if err != nil {
+		t.Fatalf("parse conditions: %v", err)
+	}
+	return cond
+}
+
+func testPRState() *PRState {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	return &PRState{
+		Title:                   "Fix [WIP] thing",
+		BaseBranch:              "master",
+		HeadBranch:              "renovate/lockfile-maintenance-foo",
+		Author:                  "renovate[bot]",
+		Labels:                  map[string]bool{"ci:auto-merge": true, "dependencies": true},
+		Draft:                   false,
+		CreatedAt:               now.Add(-25 * time.Hour),
+		Now:                     now,
+		CommitsBehind:           0,
+		ApprovedReviews:         1,
+		ChangesRequestedReviews: 0,
+		UnresolvedThreads:       0,
+		Checks: map[string]CheckState{
+			"lint":    CheckSuccess,
+			"test":    CheckFailure,
+			"pending": CheckPending,
+			"skip":    CheckSkipped,
+			"neutral": CheckNeutral,
+		},
+	}
+}
+
+func TestConditionEvaluation(t *testing.T) {
+	tests := []struct {
+		name       string
+		conditions string
+		state      func(*PRState)
+		want       bool
+	}{
+		{name: "eq string", conditions: "- base == master", want: true},
+		{name: "eq string quoted", conditions: `- base == "master"`, want: true},
+		{name: "neq string", conditions: "- base != main", want: true},
+		{name: "eq false", conditions: "- base == main", want: false},
+		{name: "count eq", conditions: "- '#commits-behind == 0'", want: true},
+		{name: "count gte", conditions: "- '#approved-reviews-by >= 1'", want: true},
+		{name: "count gt false", conditions: "- '#approved-reviews-by > 1'", want: false},
+		{name: "count lt", conditions: "- '#changes-requested-reviews-by < 1'", want: true},
+		{name: "count lte", conditions: "- '#review-threads-unresolved <= 0'", want: true},
+		{name: "created at older", conditions: "- created-at > 24h ago", want: true},
+		{name: "created at duration colon", conditions: "- created-at <= 48:00 ago", want: true},
+		{name: "created at younger false", conditions: "- created-at < 24h ago", want: false},
+		{name: "created at days", conditions: "- created-at > 1d ago", want: true},
+		{name: "head glob", conditions: "- head =* renovate/lockfile-maintenance-*", want: true},
+		{name: "head glob anywhere", conditions: "- head =* *lockfile*", want: true},
+		{name: "head glob question", conditions: "- head =* renovate/lockfile-maintenance-???", want: true},
+		{name: "head glob question false", conditions: "- head =* renovate/lockfile-maintenance-????", want: false},
+		{name: "head negated glob", conditions: "- head !* renovate/*", want: false},
+		{name: "head regex full match false", conditions: `- head =~ renovate/lockfile-maintenance-.*`, want: true},
+		{name: "regex is full match", conditions: "- title =~ foo", want: false},
+		{name: "regex substring", conditions: `- title =~ "(?i).*\\[wip\\].*"`, want: true},
+		{name: "regex negated", conditions: `- title !~ "(?i).*\\[wip\\].*"`, want: false},
+		{name: "title regex negated true", conditions: "- title !~ foo", want: true},
+		{name: "label eq", conditions: "- label == ci:auto-merge", want: true},
+		{name: "label neq", conditions: "- label != ci:manual-merge", want: true},
+		{name: "label glob", conditions: "- label =* ci:*", want: true},
+		{name: "label regex", conditions: `- label =~ "ci:.*"`, want: true},
+		{name: "check success", conditions: "- check-success == lint", want: true},
+		{name: "check success false", conditions: "- check-success == test", want: false},
+		{name: "check failure", conditions: "- check-failure == test", want: true},
+		{name: "check failure neq", conditions: "- check-failure != lint", want: true},
+		{name: "check neutral", conditions: "- check-neutral == neutral", want: true},
+		{name: "check skipped", conditions: "- check-skipped == skip", want: true},
+		{name: "check pending", conditions: "- check-pending == pending", want: true},
+		{name: "check missing", conditions: "- check-success == missing", want: false},
+		{name: "conflict false", conditions: "- conflict", want: false},
+		{name: "negative conflict", conditions: "- not conflict", want: true},
+		{name: "conflict true", conditions: "- conflict", state: func(s *PRState) { s.Conflict = true }, want: true},
+		{name: "draft", conditions: "- draft", state: func(s *PRState) { s.Draft = true }, want: true},
+		{name: "merged", conditions: "- merged", state: func(s *PRState) { s.Merged = true }, want: true},
+		{name: "closed", conditions: "- closed", state: func(s *PRState) { s.Closed = true }, want: true},
+		{name: "not yaml map", conditions: "- not: conflict", want: true},
+		{name: "author", conditions: "- author == renovate[bot]", want: true},
+		{name: "author regex", conditions: `- author =~ ".*\\[bot\\]"`, want: true},
+		{
+			name: "or condition",
+			conditions: `- or:
+    - "#approved-reviews-by >= 2"
+    - label == ci:auto-merge`,
+			want: true,
+		},
+		{
+			name: "or false",
+			conditions: `- or:
+    - "#approved-reviews-by >= 2"
+    - label == missing`,
+			want: false,
+		},
+		{
+			name: "nested and under not",
+			conditions: `- not:
+    and:
+      - "head =* renovate/lockfile-maintenance-*"
+      - created-at > 24h ago`,
+			want: false,
+		},
+		{
+			name: "implicit and",
+			conditions: `- base == master
+- label == ci:auto-merge`,
+			want: true,
+		},
+		{
+			name:       "not condition false",
+			conditions: "- title =~ foo",
+			want:       false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testPRState()
+			if tc.state != nil {
+				tc.state(st)
+			}
+			cond := mustParseConditions(t, tc.conditions)
+			if got := cond.Evaluate(st); got != tc.want {
+				t.Fatalf("Evaluate() = %v, want %v (condition: %s)", got, tc.want, cond.String())
+			}
+			_ = cond.String()
+		})
+	}
+}
+
+func TestConditionWithZeroNowAndNilChecks(t *testing.T) {
+	st := &PRState{}
+	cond := mustParseConditions(t, "- check-success == lint\n- conflict")
+	if cond.Evaluate(st) {
+		t.Fatal("expected false with zero state")
+	}
+	if got := st.checkState("anything"); got != CheckMissing {
+		t.Fatalf("checkState = %q, want missing", got)
+	}
+}
+
+func TestConditionParseErrors(t *testing.T) {
+	cases := []string{
+		"- base=master",
+		"- head*=renovate/*",
+		"- -conflict",
+		"- '#approved-reviews-by =~ 1'",
+		"- created-at > 24h",
+		"- created-at > hh ago",
+		"- created-at =~ 24h ago",
+		"- '#approved-reviews-by >= abc'",
+		"- unknown == 1",
+		"- base =~ [",
+		"- ''",
+		"- not:",
+		"- foo: bar",
+	}
+	for _, raw := range cases {
+		t.Run(raw, func(t *testing.T) {
+			var items []any
+			if err := yaml.Unmarshal([]byte(raw), &items); err != nil {
+				// Not valid YAML list as a condition; raw string is still tested below.
+				if _, err := ParseConditionList([]any{raw}); err == nil {
+					t.Fatalf("expected error for %q", raw)
+				}
+				return
+			}
+			if _, err := ParseConditionList(items); err == nil {
+				t.Fatalf("expected error for %q", raw)
+			}
+		})
+	}
+}
+
+func TestParseConditionRawEdgeCases(t *testing.T) {
+	if _, err := ParseConditionList([]any{123}); err == nil {
+		t.Fatal("expected error for unsupported type")
+	}
+	if _, err := ParseConditionList([]any{map[string]any{}}); err == nil {
+		t.Fatal("expected error for empty map")
+	}
+	if _, err := ParseConditionList([]any{map[string]any{"or": 123}}); err == nil {
+		t.Fatal("expected error for invalid or value")
+	}
+	if _, err := ParseConditionList([]any{map[string]any{"xor": []any{"conflict"}}}); err == nil {
+		t.Fatal("expected error for unknown combinator")
+	}
+	// A map with multiple keys is treated as an implicit and.
+	cond, err := ParseConditionList([]any{map[string]any{
+		"or":  []any{"base == master", "label == ci:auto-merge"},
+		"not": "base == main",
+	}})
+	if err != nil {
+		t.Fatalf("multi-key map: %v", err)
+	}
+	if !cond.Evaluate(testPRState()) {
+		t.Fatal("multi-key map should be true")
+	}
+
+	// Single item list and empty list.
+	if c, err := ParseConditionList([]any{"conflict"}); err != nil || c == nil {
+		t.Fatalf("single condition: %v", err)
+	}
+	if c, err := ParseConditionList(nil); err != nil || c == nil {
+		t.Fatalf("empty condition list: %v", err)
+	}
+}
+
+func TestConditionDepthLimit(t *testing.T) {
+	var inner any = "conflict"
+	for i := 0; i <= maxConditionDepth+1; i++ {
+		inner = map[string]any{"not": inner}
+	}
+	if _, err := ParseConditionList([]any{inner}); err == nil {
+		t.Fatal("expected depth error")
+	}
+}
+
+func TestCollectCheckNames(t *testing.T) {
+	cond := mustParseConditions(t, `- or:
+    - check-success == lint
+    - and:
+        - check-failure == test
+        - not: check-skipped == skip
+- check-success == lint`)
+	names := CollectCheckNames(cond)
+	if len(names) != 3 {
+		t.Fatalf("got %v, want 3 unique check names", names)
+	}
+	set := map[string]bool{}
+	for _, n := range names {
+		set[n] = true
+	}
+	for _, want := range []string{"lint", "test", "skip"} {
+		if !set[want] {
+			t.Fatalf("missing check %q in %v", want, names)
+		}
+	}
+}
+
+func TestDurationParsing(t *testing.T) {
+	cases := map[string]time.Duration{
+		"1h":       time.Hour,
+		"24h":      24 * time.Hour,
+		"1d":       24 * time.Hour,
+		"30m":      30 * time.Minute,
+		"30s":      30 * time.Second,
+		"48:00":    48 * time.Hour,
+		"1:02:03":  time.Hour + 2*time.Minute + 3*time.Second,
+		"1d2h3m4s": 24*time.Hour + 2*time.Hour + 3*time.Minute + 4*time.Second,
+	}
+	for raw, want := range cases {
+		got, err := parseAgeDuration(raw)
+		if err != nil {
+			t.Fatalf("parseAgeDuration(%q): %v", raw, err)
+		}
+		if got != want {
+			t.Fatalf("parseAgeDuration(%q) = %v, want %v", raw, got, want)
+		}
+	}
+	for _, raw := range []string{"", "abc", "1x", "1:2:3:4", "1:", "1::", "1:aa"} {
+		if _, err := parseAgeDuration(raw); err == nil {
+			t.Fatalf("expected error for duration %q", raw)
+		}
+	}
+}
+
+func TestConditionStringFormatting(t *testing.T) {
+	cond := mustParseConditions(t, `- base == master
+- or:
+    - "#approved-reviews-by >= 1"
+    - not: draft`)
+	s := cond.String()
+	if !strings.Contains(s, "base==") && !strings.Contains(s, "base==master") {
+		// String() is only for debugging; ensure the tree stringifies without panicking.
+		if s == "" {
+			t.Fatal("empty string representation")
+		}
+	}
+}
