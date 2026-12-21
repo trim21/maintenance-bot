@@ -203,7 +203,7 @@ func compareString(actual, op, want string, re *regexp.Regexp) bool {
 }
 
 func (c *comparisonCondition) String() string {
-	return fmt.Sprintf("%s%s%s", c.field, c.op, c.value)
+	return fmt.Sprintf("%s %s %s", c.field, c.op, c.value)
 }
 
 type checkCondition struct {
@@ -229,7 +229,7 @@ func (c *checkCondition) Evaluate(st *PRState) bool {
 }
 
 func (c *checkCondition) String() string {
-	return c.kind + "=" + c.name
+	return c.kind + " == " + c.name
 }
 
 // ParseConditionList parses a YAML list of conditions as an implicit AND.

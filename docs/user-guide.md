@@ -50,6 +50,15 @@ pull_request_rules:
         name: default
 ```
 
+## 规则评估结果（Summary Check）
+
+每次评估 PR 后，Bot 会在 PR 的当前 head commit 上创建一个名为 `Summary` 的 GitHub check run，标题和详情页会列出：
+
+- 每条规则是否匹配（`matched` / `not matched`）以及对应 action；
+- 每个条件及其嵌套 `all of` / `any of` / `not` 子条件的满足情况（`[x]` / `[ ]`）。
+
+可以在 PR 的 Checks 列表中打开 `Summary` 的 Details 查看为什么某条规则没有生效。
+
 ## 条件语法
 
 `conditions` 是列表，列表内所有条件隐式 AND。复杂逻辑用 YAML map 表示：

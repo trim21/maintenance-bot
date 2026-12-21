@@ -386,3 +386,22 @@ func listOpenPRNumbers(ctx context.Context, rest *github.Client, owner, repo str
 	}
 	return numbers, nil
 }
+
+func createSummaryCheck(ctx context.Context, rest *github.Client, owner, repo, headSHA, title, summary string) error {
+	status := "completed"
+	conclusion := "success"
+	opts := github.CreateCheckRunOptions{
+		Name:       "Summary",
+		HeadSHA:    headSHA,
+		Status:     &status,
+		Conclusion: &conclusion,
+		Output: &github.CheckRunOutput{
+			Title:   &title,
+			Summary: &summary,
+		},
+	}
+	if _, _, err := rest.Checks.CreateCheckRun(ctx, owner, repo, opts); err != nil {
+		return fmt.Errorf("create summary check run %s/%s@%s: %w", owner, repo, headSHA, err)
+	}
+	return nil
+}

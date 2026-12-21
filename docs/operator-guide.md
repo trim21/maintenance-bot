@@ -15,7 +15,7 @@
 | Contents | Read | 读取默认分支上的 `.github/maintenance-bot.yml` |
 | Pull requests | Read and write | 读取/更新 PR、合并 PR、调用 update-branch |
 | Issues | Read and write | 给 PR 添加/删除 label（GitHub label API 属于 Issues 权限） |
-| Checks | Read | 读取 check run 状态 |
+| Checks | Read and write | 读取 check run 状态并创建 Summary check run |
 | Commit statuses | Read | 读取 commit status |
 | Metadata | Read | GitHub App 必需基础权限 |
 
@@ -120,7 +120,7 @@ GITHUB_TOKEN=github_pat_xxx ./maintenance-bot run --repo owner/repo --pr 123
 - `--config`：仓库内配置文件路径，默认 `.github/maintenance-bot.yml`；
 - token 从 `GITHUB_TOKEN` 读取，没有时回退到 `GH_TOKEN`；
 - 复用同一套规则引擎、队列和 SQLite/PostgreSQL 存储（`DATABASE_URL`、`CONFIG_PATH` 等环境变量同样生效）；
-- token 权限需要与 GitHub App 等价：读取 contents、读写 pull requests、读写 issues（label）、读取 checks 和 commit statuses。经典 token 需要 `repo` scope，细粒度 token 需要相应仓库权限；
+- token 权限需要与 GitHub App 等价：读取 contents、读写 pull requests、读写 issues（label）、读取/写入 checks（创建 Summary check run）和读取 commit statuses。经典 token 需要 `repo` scope，细粒度 token 需要相应仓库权限；
 - CLI 模式只运行当前这次处理（例如某条 PR 的规则评估、label 操作、入队/合并）；CI 变化后的后续合并可以再次执行同一条命令或配合外部调度。
 
 ## 4. 数据库

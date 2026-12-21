@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 const validConfig = `
@@ -304,4 +305,74 @@ func tooManyRulesConfig() string {
 		fmt.Fprintf(&b, "  - name: r%d\n    conditions:\n      - conflict\n    actions:\n      label:\n        toggle: [conflict]\n", i)
 	}
 	return b.String()
+}
+
+func TestEvaluateRulesAndRenderSummary(t *testing.T) {
+	cfg, err := ParseConfig([]byte(validConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := testPRState()
+	st.Labels["ci:auto-merge"] = true
+	evals := EvaluateRules(cfg, st)
+	if len(evals) != 5 {
+		t.Fatalf("evaluations = %d, want 5", len(evals))
+	}
+	if evals[0].Result.Matched {
+		t.Fatal("conflict rule should not match (state has no conflict)")
+	}
+	st.Conflict = true
+	st.HeadBranch = "feature/fix"
+	st.CreatedAt = st.Now.Add(-time.Hour)
+	st.Checks = map[string]CheckState{"lint": CheckSuccess, "test": CheckSuccess}
+	st.CommitsBehind = 0
+	evals = EvaluateRules(cfg, st)
+	byName := map[string]RuleEvaluation{}
+	for _, ev := range evals {
+		byName[ev.Rule.Name] = ev
+	}
+	if !byName["label conflicts"].Result.Matched {
+		t.Fatal("label conflicts should match")
+	}
+	if !byName["automatic merge"].Result.Matched {
+		t.Fatalf("automatic merge should match: %+v", byName["automatic merge"].Result)
+	}
+	if byName["direct squash merge"].Result.Matched != true {
+		t.Fatal("direct merge rule should match")
+	}
+	if byName["backport to 7.x"].Result.Matched {
+		t.Fatal("backport rule should not match")
+	}
+	title, summary := RenderSummary(evals)
+	if !strings.Contains(title, "rules evaluated") || !strings.Contains(title, "matched") {
+		t.Fatalf("title = %q", title)
+	}
+	for _, want := range []string{
+		"### Rule: label conflicts (label) — matched",
+		"### Rule: automatic merge (queue: default) — matched",
+		"- [x] `conflict`",
+		"- [x] any of:",
+		"  - [x] `base == master`",
+		"  - [x] `#commits-behind == 0`",
+		"- [x] `#approved-reviews-by >= 1`",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary missing %q:\n%s", want, summary)
+		}
+	}
+}
+
+func TestRenderSummaryTruncates(t *testing.T) {
+	var rules []PullRequestRule
+	for i := 0; i < 1500; i++ {
+		rules = append(rules, PullRequestRule{Name: fmt.Sprintf("r%d", i), Conditions: &AndCondition{Children: []Condition{&comparisonCondition{field: "base", op: "==", value: "master"}}}, Actions: Actions{Label: &LabelAction{Toggle: []string{"x"}}}})
+	}
+	evals := make([]RuleEvaluation, 0, len(rules))
+	for _, r := range rules {
+		evals = append(evals, RuleEvaluation{Rule: r, Result: EvaluateCondition(r.Conditions, testPRState())})
+	}
+	_, summary := RenderSummary(evals)
+	if len(summary) > 60100 || !strings.HasSuffix(summary, "...(summary truncated)") {
+		t.Fatalf("summary length=%d suffix=%q", len(summary), summary[len(summary)-40:])
+	}
 }

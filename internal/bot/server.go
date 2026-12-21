@@ -250,7 +250,11 @@ type webhookEnvelope struct {
 		Number int `json:"number"`
 	} `json:"pull_request"`
 	CheckRun *struct {
-		HeadSHA      string `json:"head_sha"`
+		HeadSHA string `json:"head_sha"`
+		App     *struct {
+			ID   int64  `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"app"`
 		PullRequests []struct {
 			Number int `json:"number"`
 		} `json:"pull_requests"`
@@ -292,6 +296,14 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	if !isRelevantEvent(eventType) {
 		w.WriteHeader(http.StatusOK)
 		return
+	}
+	// Ignore check_run events produced by our own Summary check run, otherwise
+	// creating the summary would trigger another rescan in a loop.
+	if eventType == "check_run" && env.CheckRun != nil && env.CheckRun.App != nil {
+		if (s.cfg.AppID != 0 && env.CheckRun.App.ID == s.cfg.AppID) || env.CheckRun.App.Slug == s.appSlug() {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 	}
 
 	fullName := env.Repository.FullName

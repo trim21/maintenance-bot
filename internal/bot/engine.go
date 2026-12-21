@@ -208,26 +208,22 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 		}
 	}
 
-	type evaluatedRule struct {
-		rule    rules.PullRequestRule
-		matched bool
-	}
-	evaluated := make([]evaluatedRule, 0, len(cfg.PullRequestRules))
-	for _, rule := range cfg.PullRequestRules {
-		evaluated = append(evaluated, evaluatedRule{
-			rule:    rule,
-			matched: rule.Conditions.Evaluate(state),
-		})
+	evaluated := rules.EvaluateRules(cfg, state)
+	if headSHA := pr.GetHead().GetSHA(); headSHA != "" {
+		title, summary := rules.RenderSummary(evaluated)
+		if err := createSummaryCheck(ctx, cp.rest, owner, name, headSHA, title, summary); err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("create summary check run failed")
+		}
 	}
 
 	// Label actions run on every evaluation. A matched rule applies add/remove/toggle;
 	// an unmatched rule only removes its toggle labels, so toggle holds state.
 	for _, item := range evaluated {
-		la := item.rule.Actions.Label
+		la := item.Rule.Actions.Label
 		if la == nil {
 			continue
 		}
-		if !item.matched {
+		if !item.Result.Matched {
 			if err := removeLabels(ctx, cp.rest, owner, name, number, la.Toggle, state.Labels); err != nil {
 				return err
 			}
@@ -256,20 +252,20 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 	var queueAction *rules.QueueAction
 	var mergeAction *rules.MergeAction
 	for _, item := range evaluated {
-		if !item.matched {
+		if !item.Result.Matched {
 			continue
 		}
-		if item.rule.Actions.Queue != nil && queueAction == nil {
-			queueAction = item.rule.Actions.Queue
+		if item.Rule.Actions.Queue != nil && queueAction == nil {
+			queueAction = item.Rule.Actions.Queue
 		}
-		if item.rule.Actions.Merge != nil && mergeAction == nil {
-			mergeAction = item.rule.Actions.Merge
+		if item.Rule.Actions.Merge != nil && mergeAction == nil {
+			mergeAction = item.Rule.Actions.Merge
 		}
-		if item.rule.Actions.Backport != nil {
+		if item.Rule.Actions.Backport != nil {
 			log.Warn().
 				Str("repo", repo.FullName).
 				Int("pr", number).
-				Str("rule", item.rule.Name).
+				Str("rule", item.Rule.Name).
 				Msg("backport action is not implemented yet, skipping")
 		}
 	}

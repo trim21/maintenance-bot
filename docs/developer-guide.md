@@ -44,7 +44,8 @@ internal/
    - 列出所有 open PR，逐个执行 `processPR(..., runQueues=false)`：
      - 重新拉取 PR 最新状态；
      - 构建 `PRState`；
-     - 求值所有规则；
+     - 求值所有规则（`rules.EvaluateRules` 生成结果树）；
+     - 创建/更新名为 `Summary` 的 check run，把每条规则和每个条件的匹配情况写进 check 详情页；
      - 执行 label action；
      - 入队 queue 或直接 merge；
    - 所有 open PR 评估完后统一执行 `processQueues`，确保一次触发能发现并加入所有符合条件的 PR。
