@@ -104,14 +104,35 @@ docker run -d --name maintenance-bot \
 | `SCAN_INTERVAL` | `5m` | 定时重扫间隔，`0` 关闭 |
 | `CONFIG_PATH` | `.github/maintenance-bot.yml` | 仓库内配置文件路径 |
 | `GITHUB_APP_SLUG` | `maintenance-bot` | 首页安装链接使用的 GitHub App slug |
+| `GITHUB_TOKEN` / `GH_TOKEN` | 仅 CLI 模式必填 | CLI 模式使用的个人 GitHub token |
+
+## CLI 模式（使用个人 GitHub token）
+
+除了作为 GitHub App 运行 webhook 服务，也可以直接用你自己（仓库 owner）的 GitHub token 在本地或 CI 里运行一次规则，不需要创建/安装 GitHub App，也不需要 webhook。
+
+```sh
+go build -o maintenance-bot .
+GITHUB_TOKEN=github_pat_xxx ./maintenance-bot run --repo owner/repo --pr 123
+```
+
+- `--repo owner/repo`：必填，目标仓库；
+- `--pr N`：只处理这个 PR；省略时重扫该仓库所有 open PR；
+- `--config`：仓库内配置文件路径，默认 `.github/maintenance-bot.yml`；
+- token 从 `GITHUB_TOKEN` 读取，没有时回退到 `GH_TOKEN`；
+- 复用同一套规则引擎、队列和 SQLite/PostgreSQL 存储（`DATABASE_URL`、`CONFIG_PATH` 等环境变量同样生效）；
+- token 权限需要与 GitHub App 等价：读取 contents、读写 pull requests、读写 issues（label）、读取 checks 和 commit statuses。经典 token 需要 `repo` scope，细粒度 token 需要相应仓库权限；
+- CLI 模式只运行当前这次处理（例如某条 PR 的规则评估、label 操作、入队/合并）；CI 变化后的后续合并可以再次执行同一条命令或配合外部调度。
 
 ## 4. 数据库
 
 启动时自动建表（SQLite 和 PostgreSQL 通用）：
 
 - `deliveries`：webhook delivery ID 去重；
-- `repos`：见过的仓库、owner、name、`installation_id`、默认分支、更新时间；
-- `queue_entries`：PR 入队记录（repo、queue_name、pr_number、enqueued_at）。
+- `repos`：见过的仓库、owner、name、`installation_id`、默认分支名、默认分支最新 commit SHA、更新时间；
+- `queue_entries`：PR 入队记录（repo、queue_name、pr_number、enqueued_at）；
+- `repo_configs`：按 `(repo, commit_sha, path)` 缓存的默认分支配置文件内容。
+
+配置文件按默认分支 commit SHA 缓存：首次遇到仓库时读取一次分支 head 写入 `repos.default_branch_sha`，之后 push 到默认分支会更新该 SHA 并重新获取配置；SHA 不变时直接使用内存/数据库缓存，不重复请求 GitHub Contents API。
 
 SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。PostgreSQL 直接使用 DSN，支持多实例并发。
 

@@ -19,6 +19,17 @@
 3. 用户访问首页 `/` 或直接打开 `https://github.com/apps/<GITHUB_APP_SLUG>/installations/new` 在 GitHub 上安装 App。
 4. 在目标仓库添加 `.github/maintenance-bot.yml`，规则写法见用户文档。
 
+## 使用个人 Token 运行 CLI
+
+如果不想安装 GitHub App，可以用自己的 GitHub token 直接对某个仓库或 PR 运行一次规则：
+
+```sh
+go build -o maintenance-bot .
+GITHUB_TOKEN=github_pat_xxx ./maintenance-bot run --repo trim21/transmission-rpc --pr 689
+```
+
+省略 `--pr` 会重扫该仓库所有 open PR。详见[部署与运维文档](docs/operator-guide.md#cli-模式使用个人-github-token)。
+
 ## 开发
 
 ```sh

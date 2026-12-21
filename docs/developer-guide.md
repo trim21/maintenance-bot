@@ -40,7 +40,7 @@ internal/
 
 3. **仓库级 Rescan**（`engine.go`）
    - 获取该仓库 installation 的 REST/GraphQL client；
-   - 读取并缓存 `.github/maintenance-bot.yml`（默认 1 分钟缓存，push 到默认分支会失效）；
+   - 读取并缓存 `.github/maintenance-bot.yml`：按仓库默认分支 commit SHA 缓存（内存 + `repo_configs` 表），push 到默认分支会更新 `repos.default_branch_sha` 并使缓存失效；SHA 不变时不会重复请求 Contents API；
    - 列出所有 open PR，逐个执行 `processPR(..., runQueues=false)`：
      - 重新拉取 PR 最新状态；
      - 构建 `PRState`；
@@ -53,6 +53,19 @@ internal/
    - `RunScanner` 每隔 `SCAN_INTERVAL` 列出 `repos` 表并 enqueue rescan；
    - push 到默认分支也会失效配置缓存并触发 rescan；
    - 当前忽略 `installation` / `installation_repositories` 事件，仓库通过首次订阅事件进入 `repos` 表。
+
+## CLI 模式
+
+`main.go` 支持 `run` 子命令，用个人 GitHub token 针对一个仓库/PR 执行一次规则：
+
+```sh
+maintenance-bot run --repo owner/name --pr 123
+```
+
+- `internal/bot/token.go` 提供 `NewTokenClients(token)`（REST + GraphQL）和 `NewTokenEngine`；
+- `Engine` 在有 `tokenClient` 时直接复用该客户端，不创建 installation token；
+- CLI 逻辑位于 `main.go` 的 `runCLI`，参数解析在 `internal/bot/cli.go`；
+- 仓库信息通过 `Repositories.Get` 获取默认分支后写入 `repos` 表，然后调用 `Engine.ProcessPR` 或 `Engine.Rescan`。
 
 ## 规则引擎（`internal/rules`）
 
