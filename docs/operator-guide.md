@@ -151,6 +151,7 @@ Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yml` 时还会�
 
 - `deliveries`：webhook delivery ID 去重；
 - `repos`：见过的仓库、owner、name、`installation_id`、默认分支名、默认分支最新 commit SHA、更新时间；
+- `jobs`：持久化任务队列（webhook/安装/手动命令/rescan；含 payload、status、attempts、available_at、lease_until、last_error）；HTTP webhook 和 worker 通过它解耦，worker 崩溃或重启后会自动恢复未完成任务；
 - `queue_entries`：PR 入队记录（repo、queue_name、pr_number、enqueued_at）；
 - `repo_configs`：按 `(repo, commit_sha, path)` 缓存的默认分支配置文件内容；
 - `check_runs`：记录每个 `(repo, head_sha, check_name)` 对应的 check run ID，用于重复评估时更新已有 check run；
@@ -181,6 +182,8 @@ SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。Postgre
   - check runs/statuses/reviews/review threads 分页都有上限；
 - webhook 请求有 5 MiB body 限制，并校验 `X-Hub-Signature-256` HMAC；
 - 同一仓库的任务通过数据库仓库锁串行执行，避免并发合并/改标签冲突；锁有 10 分钟 TTL，进程异常退出后会自动过期；
+- 后台 job worker 与 HTTP server 目前在同一进程启动，但两者只通过数据库 `jobs` 表交接；后续可以直接拆成独立 worker 进程。worker 运行时会续租 job lease，失败按 15 秒起指数退避重试（最长 30 分钟），trigger 式重放依赖幂等收敛；
+- webhook 处理使用单个数据库事务写入 delivery、repo 与 job，事务失败返回 500 让 GitHub 重试；成功返回 200 前任务已经持久化，不会因进程重启丢失；
 - 同一个事件 delivery ID 在数据库中只处理一次。
 
 ## 7. 常见问题

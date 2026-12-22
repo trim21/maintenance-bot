@@ -19,7 +19,8 @@ internal/
     checks.go              check run upsert（Summary/Configuration/Merge Queue）与配置校验
     ruleset.go             读取分支 ruleset 要求、解析 allowed merge method
     engine.go              规则执行、label/merge/queue 状态机、rescan、队列状态 check
-    server.go              HTTP 路由、webhook 验签/去重、Dispatcher、issue_comment 命令
+    server.go              HTTP 路由、webhook 验签/去重、issue_comment 命令、持久化 webhook 事务
+    worker.go              数据库 job worker：claim、lease、重试、启动恢复
     token.go               CLI 模式 token 客户端
     cli.go                 CLI 参数解析
     migrate.go             `migrate` 子命令：读取旧配置、创建迁移 PR
@@ -34,7 +35,9 @@ internal/
     migrate.go             旧语法解析、字段/条件/action 映射、转换结果校验
     migrate_test.go        转换器测试
   store/                   数据库层（SQLite / PostgreSQL）
-    store.go               schema、repo、queue、delivery 操作
+    store.go               schema、repo、queue、delivery、queue block、lock 操作
+    jobs.go                持久化 job 队列、AcceptWebhook 事务、claim/lease/retry
+    jobs_test.go           持久化 job 与事务恢复测试
     store_test.go          存储测试
 ```
 
@@ -44,20 +47,23 @@ internal/
    - 读取 body（上限 5 MiB），用 `X-Hub-Signature-256` 校验 HMAC；
    - 解析通用 envelope，取得 `installation.id`、`repository.{full_name,owner,name,default_branch}`；
    - 忽略非订阅事件和非默认分支 push；
-   - 用 `X-GitHub-Delivery` 在 `deliveries` 表去重；
+   - 在一个数据库事务中通过 `AcceptWebhook` 原子完成：写入 `X-GitHub-Delivery` 到 `deliveries` 去重、`repos` upsert、插入 `jobs` 行；只有事务 commit 成功后才返回 200，失败返回 500 让 GitHub 重试；
    - `installation` / `installation_repositories` 事件入队安装同步/清理任务：`created`/新增仓库调用 `Apps.ListRepos` 同步 `repos` 并对其入队 rescan，`deleted`/移除仓库删除对应仓库及队列/配置缓存/check run 记录；
    - `issue_comment` 事件解析 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue`，只接受 `OWNER` / `MEMBER` / `COLLABORATOR` 且忽略 Bot 用户；`refresh` 以评论所在 PR 为 focus 入队 rescan，`dequeue` / `requeue` 分别入队 `DequeuePR` / `RequeuePR` 任务；
-   - 其他事件做 `repos` 表 upsert 并把 `repo#rescan` 任务放入 `Dispatcher`；PR 相关事件附带 `FocusPR`（只扫描该 PR），`pull_request synchronize` 额外附带 `NewCommitPR`；`check_run` 只处理 `completed` 动作。
+   - 其他事件写 `repos` upsert 并插入 `jobs`：PR 相关事件附带 `FocusPR`（只扫描该 PR），`pull_request synchronize` 额外附带 `NewCommitPR`，push 到默认分支附带 `InvalidateConfig`；`check_run` 只处理 `completed` 动作。
 
-2. **Dispatcher / worker**（`server.go`）
-   - 条件变量任务队列，按 key 去重：同一 key 等待中只保留一个；执行中再次入队会记录 rerun，执行完后补跑一次；
-   - worker 调用 `Engine.Rescan`。
+2. **持久化 worker**（`worker.go`）
+   - worker 从 `jobs` 表用原子 claim 领取任务，status 为 `running`，lease 2 分钟并定期续租；任务成功删除记录，失败把 status 重置为 `pending`、记录 `last_error` 并按指数退避设置 `available_at`（15 秒起，最大 30 分钟）；
+   - 进程重启后会立即 claim 之前 pending 或 lease 已过期的 running job，实现崩溃恢复；
+   - `Dispatcher` 仍保留在 `server.go` 中作为独立的内存队列组件（单元测试覆盖其去重/rerun 语义），HTTP server 与 worker 之间不再共享内存任务状态；
+   - worker 执行前按 repo 名从 `repos` 表重新加载仓库基础信息，避免使用过期的 payload 快照。
 
 3. **仓库级 Rescan**（`engine.go`）
    - 获取该仓库 installation 的 REST/GraphQL client；
-   - 读取并缓存 `.github/maintenance-bot.yml`：按仓库默认分支 commit SHA 缓存（内存 + `repo_configs` 表），push 到默认分支会更新 `repos.default_branch_sha` 并使缓存失效；SHA 不变时不会重复请求 Contents API；
+   - 读取并缓存 `.github/maintenance-bot.yml`：按仓库默认分支 commit SHA 缓存（内存 + `repo_configs` 表），push 到默认分支会更新 `repos.default_branch_sha` 并使缓存失效；SHA 不变时不会重复请求 Contents API；临时请求错误（如 GitHub 502）不会写入缓存，后续 job 重试会重新请求；
    - 若事件带 `FocusPR`，只处理该 PR（并清除该 PR 的旧 failed block），然后继续处理队列；否则列出所有 open PR（按 PR 号升序）全量处理；
-   - 队列扫描不请求全仓库 PR 列表；全量扫描中每个 PR 使用按扫描顺序递增的 `enqueued_at` 写入 `queue_entries`（同一批次内先扫描的 PR 先入队，重启后队列顺序仍来自数据库）；
+   - 队列扫描不请求全仓库 PR 列表；全量扫描中每个 PR 使用按扫描顺序递增的 `enqueued_at` 写入 `queue_entries`（同一批次内先扫描的 PR 先入队，重启后队列顺序仍来自数据库）；入队时间来自持久化 job 的发现时间，重放不会因为执行延迟而改变发现顺序；
+   - PR 级/队首级错误不再被吞掉：错误返回给 job worker 触发重试；临时 GitHub 错误（5xx/429/408/网络超时）重试，永久错误出队并记录原因；
    - 逐个执行 `processPR(..., runQueues=false)`：
      - 重新拉取 PR 最新状态；
      - 构建 `PRState`；
@@ -159,9 +165,9 @@ type Condition interface {
   - 查找该队列的匹配规则：
     - closed/draft/冲突 → 出队；
     - `CommitsBehind > 0` → `UpdateBranch` 把 base 合并进 head，然后返回等待新 CI；失败则出队并更新 `Merge Queue` check；
-    - mergeable 且条件满足 → 解析队列规则 `merge_method`（为空时使用 branch ruleset 允许的方法）并合并；合并成功清理 `queued_label`，合并失败出队并记录原因，继续处理下一个；
+    - mergeable 且条件满足 → 解析队列规则 `merge_method`（为空时使用 branch ruleset 允许的方法）并合并；合并成功清理 `queued_label`，永久合并失败出队并记录原因，临时 GitHub 错误保留队列项并返回错误让 worker 重试；
     - 条件不满足：若引用的 check 有 failure → 出队；若 pending/missing → 更新 `Merge Queue` check 并等待；否则（确定不满足）→ 出队；
-  - 出队时删除队列表记录、写入 `queue_blocks`、移除 `queued_label`、添加 `dequeued_label`，并更新 `Merge Queue` check 的原因；
+  - 出队时删除队列表记录、移除 `queued_label`、添加 `dequeued_label`，并更新 `Merge Queue` check 的原因；只有确定性失败（draft、配置非法、ruleset 不满足、check 失败、merge method 不合法、永久 4xx）写入 `queue_blocks`；冲突、时间/条件不满足、临时 5xx/网络错误不写永久 block，下一次扫描可重新尝试；
   - 每轮最多迭代 50 次，避免异常情况下无限循环。
 - 仓库级并发保护使用数据库表 `repo_locks`（10 分钟 TTL 的租约，进程崩溃后自动过期），多实例部署时同一仓库同一时间只有一个 worker 处理；`store == nil` 的单元测试回退到进程内互斥锁；
 - 所有 check run（Summary / Configuration / Merge Queue）通过 `check_runs` 表记录的单 `(repo, head_sha, name)` ID 做 upsert：首次创建，后续同一 head commit 使用 `UpdateCheckRun` 更新，不重复创建。
@@ -178,7 +184,7 @@ golangci-lint run
 
 - `internal/rules` 是规则引擎的核心测试覆盖区域（当前约 90%），覆盖运算符、嵌套逻辑、glob/正则、check 状态、列表/计数条件、时间条件、配置校验和限制（`ParseConfig` 使用 yaml KnownFields 严格解析，未知字段/action 会报错）；
 - `internal/migrate` 测试旧配置转换、锚点/正则/取反、转换结果通过 `rules.ParseConfig` 校验以及错误情况；
-- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队（check_run 仅 completed）、Dispatcher 去重/rerun、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset 要求（merge method/审批/review thread/required status checks/required reviewers/extra approval）、`refresh`/`dequeue`/`requeue` 评论命令、默认分支无配置时的 PR 配置校验、默认分支 SHA 刷新和迁移 PR 创建；`internal/store` 测试覆盖 queue block、仓库锁、空闲仓库查询和清理；
+- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队（check_run 仅 completed）、Dispatcher 去重/rerun、持久化 job worker 重试/完成、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset 要求（merge method/审批/review thread/required status checks/required reviewers/extra approval）、`refresh`/`dequeue`/`requeue` 评论命令、默认分支无配置时的 PR 配置校验、默认分支 SHA 刷新和迁移 PR 创建；`internal/store` 测试覆盖 AcceptWebhook 原子事务/去重回滚、job claim/lease/retry/recovery、queue block、仓库锁、空闲仓库查询和清理；
 - `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery/config cache/check run 记录读写。
 
 ## 修改指南
