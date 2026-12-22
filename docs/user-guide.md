@@ -103,7 +103,21 @@ App 需要订阅 `issue_comment` 事件。
 
 ## 条件语法
 
-`conditions` 是列表，列表内所有条件隐式 AND。复杂逻辑用函数式字符串表示：
+`conditions` 是列表，列表内所有条件隐式 AND。复杂逻辑可以用 YAML map 表示：
+
+```yaml
+conditions:
+  - base == master
+  - or:
+      - approved-count >= 1
+      - label == ci:auto-merge
+  - not:
+      and:
+        - "head =* renovate/lockfile-maintenance-*"
+        - "created-at > 24h ago"
+```
+
+也可以使用更紧凑的函数式字符串（适合较短的嵌套条件）：
 
 ```yaml
 conditions:
@@ -114,7 +128,7 @@ conditions:
 
 - 支持 `not(expr)`、`and([...])`、`or([...])`，可以任意嵌套；
 - 列表中的叶子条件可以加引号；含逗号、引号或转义字符时使用双引号字符串；
-- 仍兼容原来的 YAML map 写法（`not:` / `and:` / `or:`）以及 `not conflict` 简写。
+- 仍兼容 `not:` / `and:` / `or:` 的 YAML map 写法以及 `not conflict` 简写。
 
 ### 函数式条件
 
