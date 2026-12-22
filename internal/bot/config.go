@@ -66,7 +66,16 @@ func LoadConfigFromEnv() (Config, error) {
 
 	privateKey := os.Getenv("GITHUB_APP_PRIVATE_KEY")
 	if privateKey == "" {
-		return cfg, fmt.Errorf("GITHUB_APP_PRIVATE_KEY is required")
+		if keyFile := os.Getenv("GITHUB_APP_PRIVATE_KEY_FILE"); keyFile != "" {
+			data, readErr := os.ReadFile(keyFile)
+			if readErr != nil {
+				return cfg, fmt.Errorf("read GITHUB_APP_PRIVATE_KEY_FILE: %w", readErr)
+			}
+			privateKey = strings.TrimSpace(string(data))
+		}
+	}
+	if privateKey == "" {
+		return cfg, fmt.Errorf("GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_FILE is required")
 	}
 	if !strings.Contains(privateKey, "-----BEGIN") {
 		decoded, err := base64.StdEncoding.DecodeString(privateKey)

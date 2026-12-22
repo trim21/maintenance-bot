@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -86,6 +87,32 @@ func TestLoadCommonConfigFromEnv(t *testing.T) {
 	t.Setenv("SCAN_INTERVAL", "bad")
 	if _, err := LoadCommonConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "SCAN_INTERVAL") {
 		t.Fatalf("expected SCAN_INTERVAL error, got %v", err)
+	}
+}
+
+func TestLoadConfigFromEnvPrivateKeyFile(t *testing.T) {
+	keyPath := t.TempDir() + "/private-key.pem"
+	const key = "-----BEGIN RSA PRIVATE KEY-----\nZmFrZQ==\n-----END RSA PRIVATE KEY-----"
+	if err := os.WriteFile(keyPath, []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONCURRENCY", "")
+	t.Setenv("SCAN_INTERVAL", "")
+	t.Setenv("GITHUB_APP_ID", "12345")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", "")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY_FILE", keyPath)
+	t.Setenv("GITHUB_WEBHOOK_SECRET", "secret")
+	cfg, err := LoadConfigFromEnv()
+	if err != nil {
+		t.Fatalf("LoadConfigFromEnv: %v", err)
+	}
+	if cfg.PrivateKey != key || cfg.AppID != 12345 || cfg.WebhookSecret != "secret" {
+		t.Fatalf("config = %+v", cfg)
+	}
+
+	t.Setenv("GITHUB_APP_PRIVATE_KEY_FILE", keyPath+".missing")
+	if _, err := LoadConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "GITHUB_APP_PRIVATE_KEY_FILE") {
+		t.Fatalf("expected missing private key file error, got %v", err)
 	}
 }
 

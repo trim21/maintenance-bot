@@ -59,7 +59,7 @@
 ### 创建后保存凭据
 
 1. 在 App 的 **General** 页面记录 **App ID**，填到环境变量 `GITHUB_APP_ID`；
-2. 在 **Private keys** 区域点击 **Generate a private key**，下载 `.pem` 文件，把内容填到环境变量 `GITHUB_APP_PRIVATE_KEY`（也可以放 base64 编码后的内容）；
+2. 在 **Private keys** 区域点击 **Generate a private key**，下载 `.pem` 文件，挂载进容器并通过 `GITHUB_APP_PRIVATE_KEY_FILE` 指定路径（推荐，例如 `/run/secrets/github-app.pem`）；也可以把 PEM 内容或 base64 编码后的 PEM 放到 `GITHUB_APP_PRIVATE_KEY`；
 3. 记录 App URL 中的 slug（`https://github.com/apps/<slug>`），填到 `GITHUB_APP_SLUG`；
 4. 将上面填写的 **Webhook Secret** 放到 `GITHUB_WEBHOOK_SECRET`；
 5. 到 App 的 **Install App** 页面把 App 安装到目标仓库（或在服务首页点击安装按钮）；
@@ -95,7 +95,7 @@ docker build -t maintenance-bot:local .
 ```sh
 DATABASE_URL=data/maintenance-bot.db \
 GITHUB_APP_ID=123456 \
-GITHUB_APP_PRIVATE_KEY="$(cat private-key.pem)" \
+GITHUB_APP_PRIVATE_KEY_FILE=/path/to/private-key.pem \
 GITHUB_WEBHOOK_SECRET=... \
 GITHUB_APP_SLUG=maintenance-bot \
 ./maintenance-bot
@@ -107,8 +107,9 @@ Docker 运行示例：
 docker run -d --name maintenance-bot \
   -p 8080:8080 \
   -v maintenance-bot-data:/data \
+  -v "$PWD/private-key.pem:/run/secrets/github-app.pem:ro" \
   -e GITHUB_APP_ID=... \
-  -e GITHUB_APP_PRIVATE_KEY="$(cat private-key.pem)" \
+  -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/github-app.pem \
   -e GITHUB_WEBHOOK_SECRET=... \
   -e GITHUB_APP_SLUG=maintenance-bot \
   -e DATABASE_URL=/data/maintenance-bot.db \
@@ -123,7 +124,8 @@ docker run -d --name maintenance-bot \
 | --- | --- | --- |
 | `ADDR` | `:8080` | HTTP 监听地址 |
 | `GITHUB_APP_ID` | 必填 | GitHub App ID |
-| `GITHUB_APP_PRIVATE_KEY` | 必填 | PEM 私钥，或 base64 编码后的 PEM |
+| `GITHUB_APP_PRIVATE_KEY_FILE` | 与 `GITHUB_APP_PRIVATE_KEY` 二选一 | PEM 私钥文件路径（容器内路径，推荐只读挂载） |
+| `GITHUB_APP_PRIVATE_KEY` | 与 `GITHUB_APP_PRIVATE_KEY_FILE` 二选一 | PEM 私钥内容，或 base64 编码后的 PEM；两者都未设置时启动失败 |
 | `GITHUB_WEBHOOK_SECRET` | 必填 | Webhook secret |
 | `DATABASE_URL` | `data/maintenance-bot.db` | SQLite 文件路径；`postgres://...` 或 `postgresql://...` 使用 PostgreSQL |
 | `CONCURRENCY` | `4` | worker 并发数 |
