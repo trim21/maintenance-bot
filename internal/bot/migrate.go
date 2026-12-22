@@ -60,6 +60,9 @@ func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]
 	if err != nil {
 		return nil, "", fmt.Errorf("get repository %s: %w", opts.Repo, err)
 	}
+	if ghRepo.GetArchived() || ghRepo.GetDisabled() || (ghRepo.HasPullRequests != nil && !ghRepo.GetHasPullRequests()) {
+		return nil, "", fmt.Errorf("repository %s does not allow pull requests", opts.Repo)
+	}
 	defaultBranch := ghRepo.GetDefaultBranch()
 	if defaultBranch == "" {
 		defaultBranch = "master"

@@ -25,6 +25,17 @@ func isNotFound(err error) bool {
 	return false
 }
 
+func repositoryAllowsPullRequests(ctx context.Context, rest *github.Client, owner, name string) (bool, error) {
+	ghRepo, _, err := rest.Repositories.Get(ctx, owner, name)
+	if err != nil {
+		return false, fmt.Errorf("get repository %s/%s: %w", owner, name, err)
+	}
+	if ghRepo.GetArchived() || ghRepo.GetDisabled() {
+		return false, nil
+	}
+	return ghRepo.HasPullRequests == nil || ghRepo.GetHasPullRequests(), nil
+}
+
 func isTransientGitHubError(err error) bool {
 	if err == nil {
 		return false
