@@ -245,24 +245,24 @@ func TestDeliveryStore(t *testing.T) {
 func TestConfigCacheStore(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
-	content, ok, err := st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yml")
+	content, ok, err := st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yaml")
 	if err != nil || ok || content != "" {
 		t.Fatalf("empty cache = %q, %v, %v", content, ok, err)
 	}
-	if err := st.PutConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yml", "v1"); err != nil {
+	if err := st.PutConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yaml", "v1"); err != nil {
 		t.Fatal(err)
 	}
-	content, ok, err = st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yml")
+	content, ok, err = st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yaml")
 	if err != nil || !ok || content != "v1" {
 		t.Fatalf("cache = %q, %v, %v", content, ok, err)
 	}
-	if err := st.PutConfigCache(ctx, "trim21/demo", "sha-2", ".github/maintenance-bot.yml", "v2"); err != nil {
+	if err := st.PutConfigCache(ctx, "trim21/demo", "sha-2", ".github/maintenance-bot.yaml", "v2"); err != nil {
 		t.Fatal(err)
 	}
-	if content, ok, err := st.GetConfigCache(ctx, "trim21/demo", "sha-2", ".github/maintenance-bot.yml"); err != nil || !ok || content != "v2" {
+	if content, ok, err := st.GetConfigCache(ctx, "trim21/demo", "sha-2", ".github/maintenance-bot.yaml"); err != nil || !ok || content != "v2" {
 		t.Fatalf("new cache = %q, %v, %v", content, ok, err)
 	}
-	if _, ok, err := st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yml"); err != nil || ok {
+	if _, ok, err := st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yaml"); err != nil || ok {
 		t.Fatalf("old cache should be pruned, ok=%v err=%v", ok, err)
 	}
 }

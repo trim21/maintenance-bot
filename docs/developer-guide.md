@@ -60,16 +60,16 @@ internal/
 
 3. **仓库级 Rescan**（`engine.go`）
    - 获取该仓库 installation 的 REST/GraphQL client；
-   - 读取并缓存 `.github/maintenance-bot.yml`：按仓库默认分支 commit SHA 缓存（内存 + `repo_configs` 表），push 到默认分支会更新 `repos.default_branch_sha` 并使缓存失效；SHA 不变时不会重复请求 Contents API；临时请求错误（如 GitHub 502）不会写入缓存，后续 job 重试会重新请求；
+   - 读取并缓存 `.github/maintenance-bot.yaml`：按仓库默认分支 commit SHA 缓存（内存 + `repo_configs` 表），push 到默认分支会更新 `repos.default_branch_sha` 并使缓存失效；SHA 不变时不会重复请求 Contents API；临时请求错误（如 GitHub 502）不会写入缓存，后续 job 重试会重新请求；
    - 若事件带 `FocusPR`，只处理该 PR（并清除该 PR 的旧 failed block），然后继续处理队列；否则列出所有 open PR（按 PR 号升序）全量处理；
    - 队列扫描不请求全仓库 PR 列表；全量扫描中每个 PR 使用按扫描顺序递增的 `enqueued_at` 写入 `queue_entries`（同一批次内先扫描的 PR 先入队，重启后队列顺序仍来自数据库）；入队时间来自持久化 job 的发现时间，重放不会因为执行延迟而改变发现顺序；
    - PR 级/队首级错误不再被吞掉：错误返回给 job worker 触发重试；临时 GitHub 错误（5xx/429/408/网络超时）重试，永久错误出队并记录原因；
    - 逐个执行 `processPR(..., runQueues=false)`：
      - 重新拉取 PR 最新状态；
      - 构建 `PRState`；
-     - 如果默认分支没有配置，仍会为该 PR 的 `.github/maintenance-bot.yml` 修改运行配置校验（不评估规则）；
+     - 如果默认分支没有配置，仍会为该 PR 的 `.github/maintenance-bot.yaml` 修改运行配置校验（不评估规则）；
      - 求值所有规则（`rules.EvaluateRules` 生成结果树）；
-     - 如果 PR 修改了 `.github/maintenance-bot.yml`，用 `rules.ParseConfig` 校验 head 上的新配置文件并更新 `Configuration` check run；配置非法时阻止入队/合并；
+     - 如果 PR 修改了 `.github/maintenance-bot.yaml`，用 `rules.ParseConfig` 校验 head 上的新配置文件并更新 `Configuration` check run；配置非法时阻止入队/合并；
      - 创建/更新名为 `Summary` 的 check run，把每条规则和每个条件的匹配情况写进 check 详情页；
      - 直接请求分支 rules API 原始 JSON，解析 `allowed_merge_methods` / `required_approving_review_count` / code owner / required reviewers / review thread resolution / required status checks / `require_extra_approval_for_unattributed_changes`（带 30 秒内存缓存，权限不足时回退为空要求）；
      - 执行 label action；
@@ -99,7 +99,7 @@ maintenance-bot run --repo owner/name --pr 123
 
 ### 迁移子命令
 
-`main.go` 支持 `migrate` 子命令，用个人 GitHub token 将默认分支上的 `.github/mergify.yml` 转换为 `.github/maintenance-bot.yml` 并创建 PR：
+`main.go` 支持 `migrate` 子命令，用个人 GitHub token 将默认分支上的 `.github/mergify.yml` 转换为 `.github/maintenance-bot.yaml` 并创建 PR：
 
 ```sh
 maintenance-bot migrate --repo owner/name [--branch maintenance-bot/migrate-config] [--dry-run]

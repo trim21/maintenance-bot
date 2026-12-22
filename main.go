@@ -31,7 +31,7 @@ func main() {
 	case args[0] == "migrate":
 		runMigrate(args[1:])
 	default:
-		_, _ = fmt.Fprintf(os.Stderr, "usage: %s [server | run --repo owner/name [--pr N] [--config .github/maintenance-bot.yml] | migrate --repo owner/name [--branch ...] [--dry-run]]\n", os.Args[0])
+		_, _ = fmt.Fprintf(os.Stderr, "usage: %s [server | run --repo owner/name [--pr N] [--config .github/maintenance-bot.yaml] | migrate --repo owner/name [--branch ...] [--dry-run]]\n", os.Args[0])
 		os.Exit(2)
 	}
 }

@@ -51,7 +51,7 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 		if strings.HasPrefix(req.URL.Path, "/repos/trim21/demo/branches/master") {
 			return testResponse(req, 200, `{"name":"master","commit":{"sha":"sha-1"}}`), nil
 		}
-		if strings.HasPrefix(req.URL.Path, "/repos/trim21/demo/contents/.github/maintenance-bot.yml") {
+		if strings.HasPrefix(req.URL.Path, "/repos/trim21/demo/contents/.github/maintenance-bot.yaml") {
 			fetches.Add(1)
 			ref := req.URL.Query().Get("ref")
 			refs = append(refs, ref)
@@ -60,7 +60,7 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 				content = configV2
 			}
 			encoded := base64.StdEncoding.EncodeToString([]byte(content))
-			body := fmt.Sprintf(`{"type":"file","name":"maintenance-bot.yml","path":".github/maintenance-bot.yml","encoding":"base64","content":%q,"size":%d}`, encoded, len(content))
+			body := fmt.Sprintf(`{"type":"file","name":"maintenance-bot.yaml","path":".github/maintenance-bot.yaml","encoding":"base64","content":%q,"size":%d}`, encoded, len(content))
 			return testResponse(req, 200, body), nil
 		}
 		return testResponse(req, 404, `{"message":"Not Found"}`), nil
@@ -70,7 +70,7 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	engine := NewEngine(st, nil, ".github/maintenance-bot.yml")
+	engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
 	cfg, err := engine.loadConfig(ctx, rest, &repo)
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
@@ -91,7 +91,7 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 	}
 
 	// New engine process with the same DB hits the persistent config cache.
-	engine2 := NewEngine(st, nil, ".github/maintenance-bot.yml")
+	engine2 := NewEngine(st, nil, ".github/maintenance-bot.yaml")
 	cfg, err = engine2.loadConfig(ctx, rest, &repo)
 	if err != nil || cfg == nil || cfg.PullRequestRules[0].Name != "r1" {
 		t.Fatalf("persistent cache cfg=%+v err=%v", cfg, err)
@@ -109,10 +109,10 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 	if fetches.Load() != 2 || refs[1] != "sha-2" {
 		t.Fatalf("new sha fetches=%d refs=%v", fetches.Load(), refs)
 	}
-	if _, ok, _ := st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yml"); ok {
+	if _, ok, _ := st.GetConfigCache(ctx, "trim21/demo", "sha-1", ".github/maintenance-bot.yaml"); ok {
 		t.Fatal("old sha cache should be pruned")
 	}
-	if content, ok, _ := st.GetConfigCache(ctx, "trim21/demo", "sha-2", ".github/maintenance-bot.yml"); !ok || content != configV2 {
+	if content, ok, _ := st.GetConfigCache(ctx, "trim21/demo", "sha-2", ".github/maintenance-bot.yaml"); !ok || content != configV2 {
 		t.Fatalf("new sha cache = %q, %v", content, ok)
 	}
 
@@ -127,7 +127,7 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 	if err := st.UpdateRepoDefaultBranchSHA(ctx, "trim21/demo", ""); err != nil {
 		t.Fatal(err)
 	}
-	engine3 := NewEngine(st, nil, ".github/maintenance-bot.yml")
+	engine3 := NewEngine(st, nil, ".github/maintenance-bot.yaml")
 	if _, err := engine3.loadConfig(ctx, rest, &repo2); err != nil {
 		t.Fatalf("loadConfig with empty sha: %v", err)
 	}

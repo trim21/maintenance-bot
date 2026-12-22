@@ -31,7 +31,7 @@ func TestGetBranchRequirementsAndResolveMergeMethod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := NewEngine(nil, nil, ".github/maintenance-bot.yml")
+	engine := NewEngine(nil, nil, ".github/maintenance-bot.yaml")
 	repo := &store.Repo{FullName: "o/r", Owner: "o", Name: "r", DefaultBranch: "master"}
 	req, err := engine.getBranchRequirements(ctx, rest, repo, "master")
 	if err != nil {

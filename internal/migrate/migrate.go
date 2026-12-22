@@ -114,7 +114,7 @@ type legacyBackportAction struct {
 var legacyLeafRegexp = regexp.MustCompile(`^([#A-Za-z][A-Za-z0-9_#-]*)\s*(!=|>=|<=|~=|\*=|>|<|=)\s*(.+)$`)
 
 // Convert turns a legacy .github/mergify.yml file into the new
-// .github/maintenance-bot.yml syntax and validates the result with the new
+// .github/maintenance-bot.yaml syntax and validates the result with the new
 // configuration parser.
 func Convert(data []byte) ([]byte, error) {
 	var legacy legacyConfig

@@ -57,12 +57,12 @@ func runCheckPRConfig(t *testing.T, changedFiles []string, contentStatus int, co
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls/1/files":
 			return jsonHTTPResponse(req, http.StatusOK, string(filesBody)), nil
-		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yml":
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yaml":
 			if contentStatus == http.StatusNotFound {
 				return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
 			}
 			encoded := base64.StdEncoding.EncodeToString([]byte(content))
-			body := fmt.Sprintf(`{"type":"file","name":"maintenance-bot.yml","path":".github/maintenance-bot.yml","encoding":"base64","content":%q,"size":%d}`, encoded, len(content))
+			body := fmt.Sprintf(`{"type":"file","name":"maintenance-bot.yaml","path":".github/maintenance-bot.yaml","encoding":"base64","content":%q,"size":%d}`, encoded, len(content))
 			return jsonHTTPResponse(req, contentStatus, body), nil
 		case req.Method == http.MethodPost && req.URL.Path == "/repos/o/r/check-runs":
 			var payload checkRunPayload
@@ -86,7 +86,7 @@ func runCheckPRConfig(t *testing.T, changedFiles []string, contentStatus int, co
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	if _, err := checkPRConfig(context.Background(), rest, st, "o/r", "o", "r", 1, "headsha", ".github/maintenance-bot.yml"); err != nil {
+	if _, err := checkPRConfig(context.Background(), rest, st, "o/r", "o", "r", 1, "headsha", ".github/maintenance-bot.yaml"); err != nil {
 		t.Fatalf("checkPRConfig: %v", err)
 	}
 	return checks, nil
@@ -97,7 +97,7 @@ func TestCheckPRConfig(t *testing.T) {
 	invalidSchema := "pull_request_rules:\n  - name: conflicts\n    conditions:\n      - conflict\n    actions:\n      comment:\n        message: hi\n"
 
 	t.Run("valid config", func(t *testing.T) {
-		checks, err := runCheckPRConfig(t, []string{".github/maintenance-bot.yml"}, http.StatusOK, valid)
+		checks, err := runCheckPRConfig(t, []string{".github/maintenance-bot.yaml"}, http.StatusOK, valid)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,13 +108,13 @@ func TestCheckPRConfig(t *testing.T) {
 		if chk.Name != "Configuration" || chk.Conclusion != "success" || chk.HeadSHA != "headsha" {
 			t.Fatalf("check = %+v", chk)
 		}
-		if !strings.Contains(chk.Output.Summary, ".github/maintenance-bot.yml") {
+		if !strings.Contains(chk.Output.Summary, ".github/maintenance-bot.yaml") {
 			t.Fatalf("summary = %q", chk.Output.Summary)
 		}
 	})
 
 	t.Run("invalid schema", func(t *testing.T) {
-		checks, err := runCheckPRConfig(t, []string{".github/maintenance-bot.yml"}, http.StatusOK, invalidSchema)
+		checks, err := runCheckPRConfig(t, []string{".github/maintenance-bot.yaml"}, http.StatusOK, invalidSchema)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +127,7 @@ func TestCheckPRConfig(t *testing.T) {
 	})
 
 	t.Run("invalid yaml", func(t *testing.T) {
-		checks, err := runCheckPRConfig(t, []string{".github/maintenance-bot.yml"}, http.StatusOK, "\t")
+		checks, err := runCheckPRConfig(t, []string{".github/maintenance-bot.yaml"}, http.StatusOK, "\t")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func TestCheckPRConfig(t *testing.T) {
 	})
 
 	t.Run("config removed", func(t *testing.T) {
-		checks, err := runCheckPRConfig(t, []string{".github/maintenance-bot.yml"}, http.StatusNotFound, "")
+		checks, err := runCheckPRConfig(t, []string{".github/maintenance-bot.yaml"}, http.StatusNotFound, "")
 		if err != nil {
 			t.Fatal(err)
 		}

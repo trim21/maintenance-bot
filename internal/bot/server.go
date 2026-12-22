@@ -172,7 +172,7 @@ var (
   <h1>maintenance-bot</h1>
   <p>GitHub pull request automation: labels, auto-merge and a custom merge queue.</p>
   <p><a href="https://github.com/apps/{{.Slug}}/installations/new">Install on GitHub</a></p>
-  <p>After installing, add <code>.github/maintenance-bot.yml</code> to the repositories you want to manage.</p>
+  <p>After installing, add <code>.github/maintenance-bot.yaml</code> to the repositories you want to manage.</p>
 </body>
 </html>
 `))
@@ -186,7 +186,7 @@ var (
 <body>
   <h1>maintenance-bot installed</h1>
   {{if .InstallationID}}<p>Installation ID: <code>{{.InstallationID}}</code></p>{{end}}
-  <p>Next step: add <code>.github/maintenance-bot.yml</code> to the repositories you want to manage.</p>
+  <p>Next step: add <code>.github/maintenance-bot.yaml</code> to the repositories you want to manage.</p>
   <p>See the <a href="https://github.com/trim21/maintenance-bot">README</a> for configuration and permissions.</p>
 </body>
 </html>

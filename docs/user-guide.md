@@ -4,7 +4,7 @@
 
 ## 配置文件
 
-配置文件放在仓库默认分支的 `.github/maintenance-bot.yml`。
+配置文件放在仓库默认分支的 `.github/maintenance-bot.yaml`。
 
 - 每次 PR 相关事件、CI 事件、push 到默认分支和定时扫描时都会重新读取配置；
 - 配置最大 64 KiB、最多 200 条规则、单条规则最多 100 个条件、逻辑嵌套深度最多 16；
@@ -61,7 +61,7 @@ pull_request_rules:
 
 ### 配置文件校验（Configuration Check）
 
-如果 PR 修改了 `.github/maintenance-bot.yml`（包括新增、修改或删除该文件），Bot 会对 PR head 上的新配置文件运行完整的配置解析和 schema 校验，并在该 PR 上创建或更新名为 `Configuration` 的 check run：
+如果 PR 修改了 `.github/maintenance-bot.yaml`（包括新增、修改或删除该文件），Bot 会对 PR head 上的新配置文件运行完整的配置解析和 schema 校验，并在该 PR 上创建或更新名为 `Configuration` 的 check run：
 
 - 配置合法：conclusion 为 `success`；
 - 配置不合法（YAML 语法错误、未知字段/action、条件语法错误、超过大小/规则数/条件数限制等）：conclusion 为 `failure`，详情页会显示解析错误信息，并且该 PR 不会入队或自动合并；
@@ -306,4 +306,4 @@ pull_request_rules:
 
 ## 配置文件位置
 
-`maintenance-bot` 只读取默认分支上的 `.github/maintenance-bot.yml`。配置中的 `pull_request_rules` 支持的条件和 action 以本文档为准。
+`maintenance-bot` 只读取默认分支上的 `.github/maintenance-bot.yaml`。配置中的 `pull_request_rules` 支持的条件和 action 以本文档为准。

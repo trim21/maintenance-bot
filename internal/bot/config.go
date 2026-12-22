@@ -25,7 +25,7 @@ func LoadCommonConfigFromEnv() (Config, error) {
 	cfg := Config{
 		Addr:         envOrDefault("ADDR", ":8080"),
 		DatabaseURL:  envOrDefault("DATABASE_URL", "data/maintenance-bot.db"),
-		ConfigPath:   envOrDefault("CONFIG_PATH", ".github/maintenance-bot.yml"),
+		ConfigPath:   envOrDefault("CONFIG_PATH", ".github/maintenance-bot.yaml"),
 		AppSlug:      envOrDefault("GITHUB_APP_SLUG", "maintenance-bot"),
 		Concurrency:  4,
 		ScanInterval: 2 * time.Hour,

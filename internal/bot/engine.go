@@ -473,7 +473,7 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 
 	blockedReason := ""
 	if configStatus == configCheckInvalid {
-		blockedReason = "Configuration check failed; fix `.github/maintenance-bot.yml` before merging."
+		blockedReason = "Configuration check failed; fix `.github/maintenance-bot.yaml` before merging."
 	}
 	if blockedReason == "" && state.Draft {
 		blockedReason = "Pull request is a draft."

@@ -407,7 +407,7 @@ func TestLandingAndSetupPages(t *testing.T) {
 		t.Fatalf("GET /setup = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "<code>12345</code>") || !strings.Contains(body, ".github/maintenance-bot.yml") {
+	if !strings.Contains(body, "<code>12345</code>") || !strings.Contains(body, ".github/maintenance-bot.yaml") {
 		t.Fatalf("setup page missing installation id or config hint: %s", body)
 	}
 

@@ -32,7 +32,7 @@
 
 | 权限 | 级别 | 用途 |
 | --- | --- | --- |
-| Contents | Read | 读取默认分支上的 `.github/maintenance-bot.yml` |
+| Contents | Read | 读取默认分支上的 `.github/maintenance-bot.yaml` |
 | Pull requests | Read and write | 读取/更新 PR、合并 PR、调用 update-branch |
 | Issues | Read and write | 给 PR 添加/删除 label（GitHub label API 属于 Issues 权限） |
 | Checks | Read and write | 读取 check run 状态并创建/更新 Summary、Configuration、Merge Queue check run |
@@ -130,7 +130,7 @@ docker run -d --name maintenance-bot \
 | `DATABASE_URL` | `data/maintenance-bot.db` | SQLite 文件路径；`postgres://...` 或 `postgresql://...` 使用 PostgreSQL |
 | `CONCURRENCY` | `4` | worker 并发数 |
 | `SCAN_INTERVAL` | `2h` | 仓库空闲多久后触发全量重扫；`0` 关闭。有 webhook 事件时即时触发扫描，只有连续无事件的空闲仓库才会在后台定时检查时被重扫（后台每分钟只查询数据库，不请求 GitHub API），用于发现时间条件、等待中的队列 PR，同时刷新默认分支 SHA 并清理旧 check run / delivery 记录 |
-| `CONFIG_PATH` | `.github/maintenance-bot.yml` | 仓库内配置文件路径 |
+| `CONFIG_PATH` | `.github/maintenance-bot.yaml` | 仓库内配置文件路径 |
 | `GITHUB_APP_SLUG` | `maintenance-bot` | 首页安装链接使用的 GitHub App slug |
 | `GITHUB_TOKEN` / `GH_TOKEN` | 仅 CLI 模式必填 | CLI 模式使用的个人 GitHub token |
 
@@ -145,7 +145,7 @@ GITHUB_TOKEN=github_pat_xxx ./maintenance-bot run --repo owner/repo --pr 123
 
 - `--repo owner/repo`：必填，目标仓库；
 - `--pr N`：只处理这个 PR；省略时重扫该仓库所有 open PR；
-- `--config`：仓库内配置文件路径，默认 `.github/maintenance-bot.yml`；
+- `--config`：仓库内配置文件路径，默认 `.github/maintenance-bot.yaml`；
 - token 从 `GITHUB_TOKEN` 读取，没有时回退到 `GH_TOKEN`；
 - 复用同一套规则引擎、队列和 SQLite/PostgreSQL 存储（`DATABASE_URL`、`CONFIG_PATH` 等环境变量同样生效）；
 - token 权限需要与 GitHub App 等价：读取 contents、读写 pull requests、读写 issues（label）、读取/写入 checks（创建 Summary check run）和读取 commit statuses。经典 token 需要 `repo` scope，细粒度 token 需要相应仓库权限；
@@ -153,7 +153,7 @@ GITHUB_TOKEN=github_pat_xxx ./maintenance-bot run --repo owner/repo --pr 123
 
 ### 从 `.github/mergify.yml` 自动迁移
 
-使用个人 token 可以把现有仓库的 `.github/mergify.yml` 转换成 `.github/maintenance-bot.yml`，并创建迁移 PR：
+使用个人 token 可以把现有仓库的 `.github/mergify.yml` 转换成 `.github/maintenance-bot.yaml`，并创建迁移 PR：
 
 ```sh
 GITHUB_TOKEN=github_pat_xxx ./maintenance-bot migrate --repo owner/repo
@@ -164,9 +164,9 @@ GITHUB_TOKEN=github_pat_xxx ./maintenance-bot migrate --repo owner/repo
 - `--dry-run`：只在标准输出打印转换后的 YAML，不创建分支和 PR；
 - 转换器支持现有 Mergify 的常见条件/action 语法（`=`、`!=`、`>`/`>=`/`<`/`<=`、`*=`、`~=`、`-` 取反、`and`/`or`/`not`、`#` 计数属性、label/merge/queue/backport action）；
 - 转换后的内容会在创建 PR 前用新的配置解析器校验；校验不通过时命令会失败并报告错误；
-- 如果目标仓库默认分支已经存在 `.github/maintenance-bot.yml` 或迁移分支已存在，命令会报错退出。
+- 如果目标仓库默认分支已经存在 `.github/maintenance-bot.yaml` 或迁移分支已存在，命令会报错退出。
 
-Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yml` 时还会自动创建 `Configuration` check run 校验新配置的合法性（需要 Checks 权限为 Read and write）；校验会检查完整的配置 schema 和条件语法，而不仅仅是 YAML 是否合法。
+Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yaml` 时还会自动创建 `Configuration` check run 校验新配置的合法性（需要 Checks 权限为 Read and write）；校验会检查完整的配置 schema 和条件语法，而不仅仅是 YAML 是否合法。
 
 ## 4. 数据库
 
@@ -191,7 +191,7 @@ SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。Postgre
 - 日志使用 `rs/zerolog` 输出结构化 JSON/文本日志；
 - 常见日志关键字：
   - `config not found, skip`：仓库没有配置文件，正常跳过；
-  - `parse config ...`：配置解析失败，需要检查 `.github/maintenance-bot.yml`；
+  - `parse config ...`：配置解析失败，需要检查 `.github/maintenance-bot.yaml`；
   - `pull request enqueued` / `pull request dequeued`：队列状态变化；
   - `rescan pull request failed` / `job failed`：GitHub API 调用或任务失败；
   - `update pull request branch failed` / `queue merge failed` / `direct merge failed`：合并或更新分支失败。

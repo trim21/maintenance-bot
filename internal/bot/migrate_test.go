@@ -69,7 +69,7 @@ func TestMigrateRepoDryRun(t *testing.T) {
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r":
 			return jsonHTTPResponse(req, http.StatusOK, `{"name":"r","full_name":"o/r","default_branch":"master"}`), nil
-		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yml":
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yaml":
 			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/mergify.yml":
 			encoded := base64.StdEncoding.EncodeToString([]byte(legacyConfigForMigrate))
@@ -114,7 +114,7 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r":
 			return jsonHTTPResponse(req, http.StatusOK, `{"name":"r","full_name":"o/r","default_branch":"master"}`), nil
-		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yml":
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yaml":
 			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/mergify.yml":
 			encoded := base64.StdEncoding.EncodeToString([]byte(legacyConfigForMigrate))
@@ -126,7 +126,7 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
 		case req.Method == http.MethodPost && req.URL.Path == "/repos/o/r/git/refs":
 			return jsonHTTPResponse(req, http.StatusCreated, `{"ref":"refs/heads/maintenance-bot/migrate-config","object":{"sha":"basesha"}}`), nil
-		case req.Method == http.MethodPut && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yml":
+		case req.Method == http.MethodPut && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yaml":
 			var body struct {
 				Message string `json:"message"`
 				Content string `json:"content"`
@@ -142,7 +142,7 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 			if _, err := base64.StdEncoding.DecodeString(body.Content); err != nil {
 				t.Errorf("content is not base64: %v", err)
 			}
-			return jsonHTTPResponse(req, http.StatusCreated, `{"content":{"name":"maintenance-bot.yml","path":".github/maintenance-bot.yml"},"commit":{"sha":"newsha"}}`), nil
+			return jsonHTTPResponse(req, http.StatusCreated, `{"content":{"name":"maintenance-bot.yaml","path":".github/maintenance-bot.yaml"},"commit":{"sha":"newsha"}}`), nil
 		case req.Method == http.MethodPost && req.URL.Path == "/repos/o/r/pulls":
 			var body map[string]any
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
@@ -151,7 +151,7 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 			mu.Lock()
 			pullRequestBody = body
 			mu.Unlock()
-			return jsonHTTPResponse(req, http.StatusCreated, `{"number":1,"html_url":"https://github.com/o/r/pull/1","title":"Add .github/maintenance-bot.yml","head":{"ref":"maintenance-bot/migrate-config"},"base":{"ref":"master"}}`), nil
+			return jsonHTTPResponse(req, http.StatusCreated, `{"number":1,"html_url":"https://github.com/o/r/pull/1","title":"Add .github/maintenance-bot.yaml","head":{"ref":"maintenance-bot/migrate-config"},"base":{"ref":"master"}}`), nil
 		default:
 			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
 		}
@@ -171,7 +171,7 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if createdFilePath != "/repos/o/r/contents/.github/maintenance-bot.yml" || createdBranch != "maintenance-bot/migrate-config" {
+	if createdFilePath != "/repos/o/r/contents/.github/maintenance-bot.yaml" || createdBranch != "maintenance-bot/migrate-config" {
 		t.Fatalf("created file path=%q branch=%q", createdFilePath, createdBranch)
 	}
 	if pullRequestBody["head"] != "maintenance-bot/migrate-config" || pullRequestBody["base"] != "master" {

@@ -7,13 +7,13 @@ import (
 )
 
 func TestParseCLIArgs(t *testing.T) {
-	defaults := Config{ConfigPath: ".github/maintenance-bot.yml"}
+	defaults := Config{ConfigPath: ".github/maintenance-bot.yaml"}
 
 	opts, err := ParseCLIArgs([]string{"--repo", "trim21/demo", "--pr", "123"}, defaults)
 	if err != nil {
 		t.Fatalf("ParseCLIArgs: %v", err)
 	}
-	if opts.Owner != "trim21" || opts.Name != "demo" || opts.Repo != "trim21/demo" || opts.PR != 123 || opts.ConfigPath != ".github/maintenance-bot.yml" {
+	if opts.Owner != "trim21" || opts.Name != "demo" || opts.Repo != "trim21/demo" || opts.PR != 123 || opts.ConfigPath != ".github/maintenance-bot.yaml" {
 		t.Fatalf("options = %+v", opts)
 	}
 
@@ -51,7 +51,7 @@ func TestTokenClients(t *testing.T) {
 	if clients.REST == nil || clients.GraphQL == nil {
 		t.Fatal("token clients should be non-nil")
 	}
-	engine := NewTokenEngine(nil, clients, ".github/maintenance-bot.yml")
+	engine := NewTokenEngine(nil, clients, ".github/maintenance-bot.yaml")
 	pair, err := engine.getClients(999)
 	if err != nil {
 		t.Fatalf("getClients: %v", err)
@@ -68,7 +68,7 @@ func TestLoadCommonConfigFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadCommonConfigFromEnv: %v", err)
 	}
-	if cfg.Concurrency != 4 || cfg.ScanInterval.String() != "2h0m0s" || cfg.ConfigPath != ".github/maintenance-bot.yml" || cfg.AppSlug != "maintenance-bot" {
+	if cfg.Concurrency != 4 || cfg.ScanInterval.String() != "2h0m0s" || cfg.ConfigPath != ".github/maintenance-bot.yaml" || cfg.AppSlug != "maintenance-bot" {
 		t.Fatalf("default config = %+v", cfg)
 	}
 

@@ -51,7 +51,7 @@ func ParseMigrateArgs(args []string) (MigrateOptions, error) {
 }
 
 // MigrateRepo converts .github/mergify.yml on the default branch to
-// .github/maintenance-bot.yml and, unless DryRun is set, opens a pull request
+// .github/maintenance-bot.yaml and, unless DryRun is set, opens a pull request
 // with the converted file. It returns the converted YAML content and the pull
 // request URL when one is created.
 func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]byte, string, error) {
@@ -65,10 +65,10 @@ func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]
 		defaultBranch = "master"
 	}
 
-	if file, _, _, err := rest.Repositories.GetContents(ctx, opts.Owner, opts.Name, ".github/maintenance-bot.yml", &github.RepositoryContentGetOptions{Ref: defaultBranch}); err == nil && file != nil {
-		return nil, "", fmt.Errorf(".github/maintenance-bot.yml already exists on %s", defaultBranch)
+	if file, _, _, err := rest.Repositories.GetContents(ctx, opts.Owner, opts.Name, ".github/maintenance-bot.yaml", &github.RepositoryContentGetOptions{Ref: defaultBranch}); err == nil && file != nil {
+		return nil, "", fmt.Errorf(".github/maintenance-bot.yaml already exists on %s", defaultBranch)
 	} else if err != nil && !isNotFound(err) {
-		return nil, "", fmt.Errorf("check existing .github/maintenance-bot.yml: %w", err)
+		return nil, "", fmt.Errorf("check existing .github/maintenance-bot.yaml: %w", err)
 	}
 
 	legacyContent, err := fetchConfigContent(ctx, rest, opts.Owner, opts.Name, defaultBranch, ".github/mergify.yml")
@@ -107,18 +107,18 @@ func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]
 		return nil, "", fmt.Errorf("create branch %q: %w", opts.Branch, err)
 	}
 
-	message := "Add .github/maintenance-bot.yml migrated from Mergify"
+	message := "Add .github/maintenance-bot.yaml migrated from Mergify"
 	branch := opts.Branch
-	if _, _, err := rest.Repositories.CreateFile(ctx, opts.Owner, opts.Name, ".github/maintenance-bot.yml", &github.RepositoryContentFileOptions{
+	if _, _, err := rest.Repositories.CreateFile(ctx, opts.Owner, opts.Name, ".github/maintenance-bot.yaml", &github.RepositoryContentFileOptions{
 		Message: &message,
 		Content: converted,
 		Branch:  &branch,
 	}); err != nil {
-		return nil, "", fmt.Errorf("create .github/maintenance-bot.yml on %s: %w", opts.Branch, err)
+		return nil, "", fmt.Errorf("create .github/maintenance-bot.yaml on %s: %w", opts.Branch, err)
 	}
 
-	title := "Add .github/maintenance-bot.yml"
-	body := "This pull request adds `.github/maintenance-bot.yml`, converted from `.github/mergify.yml` and validated against the maintenance-bot configuration syntax.\n\nThe original `.github/mergify.yml` is kept so the two configurations can coexist during migration."
+	title := "Add .github/maintenance-bot.yaml"
+	body := "This pull request adds `.github/maintenance-bot.yaml`, converted from `.github/mergify.yml` and validated against the maintenance-bot configuration syntax.\n\nThe original `.github/mergify.yml` is kept so the two configurations can coexist during migration."
 	pr, _, err := rest.PullRequests.Create(ctx, opts.Owner, opts.Name, github.CreatePullRequest{
 		Title: &title,
 		Head:  opts.Branch,

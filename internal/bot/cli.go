@@ -41,7 +41,7 @@ func ParseCLIArgs(args []string, defaults Config) (CLIOptions, error) {
 		return opts, fmt.Errorf("--pr must not be negative")
 	}
 	if opts.ConfigPath == "" {
-		opts.ConfigPath = ".github/maintenance-bot.yml"
+		opts.ConfigPath = ".github/maintenance-bot.yaml"
 	}
 	return opts, nil
 }

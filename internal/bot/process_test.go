@@ -32,17 +32,17 @@ func TestProcessPRValidatesConfigWhenDefaultBranchHasNoConfig(t *testing.T) {
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/branches/master":
 			return jsonHTTPResponse(req, http.StatusOK, `{"name":"master","commit":{"sha":"base-sha"}}`), nil
-		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yml":
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yaml":
 			ref := req.URL.Query().Get("ref")
 			if ref == "head-sha" {
-				body := fmt.Sprintf(`{"type":"file","name":"maintenance-bot.yml","path":".github/maintenance-bot.yml","encoding":"base64","content":%q,"size":%d}`, encoded, len(validConfig))
+				body := fmt.Sprintf(`{"type":"file","name":"maintenance-bot.yaml","path":".github/maintenance-bot.yaml","encoding":"base64","content":%q,"size":%d}`, encoded, len(validConfig))
 				return jsonHTTPResponse(req, http.StatusOK, body), nil
 			}
 			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls/1":
 			return jsonHTTPResponse(req, http.StatusOK, `{"number":1,"state":"open","title":"Add config","head":{"sha":"head-sha","ref":"feature"},"base":{"sha":"base-sha","ref":"master"},"user":{"login":"alice"}}`), nil
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls/1/files":
-			return jsonHTTPResponse(req, http.StatusOK, `[{"filename":".github/maintenance-bot.yml"}]`), nil
+			return jsonHTTPResponse(req, http.StatusOK, `[{"filename":".github/maintenance-bot.yaml"}]`), nil
 		case req.Method == http.MethodPost && req.URL.Path == "/repos/o/r/check-runs":
 			var payload checkRunPayload
 			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
@@ -61,7 +61,7 @@ func TestProcessPRValidatesConfigWhenDefaultBranchHasNoConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := NewEngine(st, nil, ".github/maintenance-bot.yml")
+	engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
 	engine.tokenClient = &clientPair{rest: rest}
 	repo := store.Repo{FullName: "o/r", Owner: "o", Name: "r", DefaultBranch: "master"}
 	if err := st.UpsertRepo(ctx, repo); err != nil {
@@ -101,7 +101,7 @@ func TestRefreshDefaultBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := NewEngine(st, nil, ".github/maintenance-bot.yml")
+	engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
 	engine.tokenClient = &clientPair{rest: rest}
 	if err := engine.RefreshDefaultBranch(ctx, &repo); err != nil {
 		t.Fatalf("RefreshDefaultBranch: %v", err)
@@ -135,7 +135,7 @@ func TestSyncInstallationRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := NewEngine(st, nil, ".github/maintenance-bot.yml")
+	engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
 	engine.tokenClient = &clientPair{rest: rest}
 	repos, err := engine.SyncInstallation(ctx, 123)
 	if err != nil {
