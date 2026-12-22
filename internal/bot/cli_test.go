@@ -64,6 +64,9 @@ func TestTokenClients(t *testing.T) {
 func TestLoadCommonConfigFromEnv(t *testing.T) {
 	t.Setenv("CONCURRENCY", "")
 	t.Setenv("SCAN_INTERVAL", "")
+	t.Setenv("AUTO_MIGRATE", "")
+	t.Setenv("MIGRATION_START", "")
+	t.Setenv("MIGRATION_WEEKS", "")
 	cfg, err := LoadCommonConfigFromEnv()
 	if err != nil {
 		t.Fatalf("LoadCommonConfigFromEnv: %v", err)
@@ -71,11 +74,18 @@ func TestLoadCommonConfigFromEnv(t *testing.T) {
 	if cfg.Concurrency != 4 || cfg.ScanInterval.String() != "2h0m0s" || cfg.ConfigPath != ".github/maintenance-bot.yaml" || cfg.AppSlug != "maintenance-bot" {
 		t.Fatalf("default config = %+v", cfg)
 	}
+	if !cfg.AutoMigrate || cfg.MigrationStart.Format("2006-01-02") != "2026-12-20" || cfg.MigrationWeeks != 40 {
+		t.Fatalf("default migration config = %+v", cfg)
+	}
 
 	t.Setenv("CONCURRENCY", "2")
 	t.Setenv("SCAN_INTERVAL", "30s")
+	t.Setenv("AUTO_MIGRATE", "false")
+	t.Setenv("MIGRATION_START", "2027-02-03")
+	t.Setenv("MIGRATION_WEEKS", "6")
 	cfg, err = LoadCommonConfigFromEnv()
-	if err != nil || cfg.Concurrency != 2 || cfg.ScanInterval.String() != "30s" {
+	if err != nil || cfg.Concurrency != 2 || cfg.ScanInterval.String() != "30s" || cfg.AutoMigrate ||
+		cfg.MigrationStart.Format("2006-01-02") != "2027-02-03" || cfg.MigrationWeeks != 6 {
 		t.Fatalf("custom config = %+v, %v", cfg, err)
 	}
 
@@ -87,6 +97,21 @@ func TestLoadCommonConfigFromEnv(t *testing.T) {
 	t.Setenv("SCAN_INTERVAL", "bad")
 	if _, err := LoadCommonConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "SCAN_INTERVAL") {
 		t.Fatalf("expected SCAN_INTERVAL error, got %v", err)
+	}
+	t.Setenv("SCAN_INTERVAL", "30s")
+	t.Setenv("AUTO_MIGRATE", "bad")
+	if _, err := LoadCommonConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "AUTO_MIGRATE") {
+		t.Fatalf("expected AUTO_MIGRATE error, got %v", err)
+	}
+	t.Setenv("AUTO_MIGRATE", "true")
+	t.Setenv("MIGRATION_START", "2027/01/01")
+	if _, err := LoadCommonConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "MIGRATION_START") {
+		t.Fatalf("expected MIGRATION_START error, got %v", err)
+	}
+	t.Setenv("MIGRATION_START", "2027-01-01")
+	t.Setenv("MIGRATION_WEEKS", "0")
+	if _, err := LoadCommonConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "MIGRATION_WEEKS") {
+		t.Fatalf("expected MIGRATION_WEEKS error, got %v", err)
 	}
 }
 
