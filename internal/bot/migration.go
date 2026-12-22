@@ -29,6 +29,7 @@ const (
 	migrationCheckInterval  = 6 * time.Hour
 	migrationRetryDelay     = time.Hour
 	migrationCreateLease    = 15 * time.Minute
+	migrationHashSalt       = ":4323"
 
 	migrationPRTitle           = "ci: migrate Mergify to maintenance-bot"
 	legacyMigrationPRTitle     = "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
@@ -64,13 +65,13 @@ func migrationStartFor(cfg Config) time.Time {
 
 func migrationWeeksFor(cfg Config) int {
 	if cfg.MigrationWeeks <= 0 {
-		return 30
+		return 20
 	}
 	return cfg.MigrationWeeks
 }
 
 func migrationDueAt(fullName string, cfg Config) time.Time {
-	sum := sha256.Sum256([]byte(fullName))
+	sum := sha256.Sum256([]byte(fullName + migrationHashSalt))
 	start := migrationStartFor(cfg)
 	weeks := uint64(migrationWeeksFor(cfg))
 	weekOffset := binary.BigEndian.Uint64(sum[0:8]) % weeks

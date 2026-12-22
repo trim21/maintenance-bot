@@ -40,7 +40,7 @@ func testMigrationConfig() Config {
 	return Config{
 		AutoMigrate:    true,
 		MigrationStart: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC),
-		MigrationWeeks: 30,
+		MigrationWeeks: 20,
 	}
 }
 
@@ -116,7 +116,7 @@ func TestInitializeMigrationStateClearsLegacySchedule(t *testing.T) {
 func TestMigrationScheduleWindowAndDeterminism(t *testing.T) {
 	cfg := testMigrationConfig()
 	start := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	end := start.AddDate(0, 0, 30*7)
+	end := start.AddDate(0, 0, 20*7)
 	for _, name := range []string{"o/a", "o/b", "trim21/demo", "BGmi/example"} {
 		due := migrationDueAt(name, cfg)
 		if due.Before(start) || !due.Before(end) {
