@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -110,6 +111,31 @@ func TestInitializeMigrationStateClearsLegacySchedule(t *testing.T) {
 	}
 	if !migrationCandidateDue(*fresh, migrationDueAt("o/fresh", cfg), cfg) {
 		t.Fatal("fresh repo should be due at its computed schedule")
+	}
+}
+
+func TestMigrationHashSaltsBalanceWeeks(t *testing.T) {
+	cfg := testMigrationConfig()
+	start := migrationStartFor(cfg)
+	for name, wantWeek := range map[string]time.Duration{
+		"trim21/overlay-s3":               2,
+		"bangumi/frontend":                3,
+		"bangumi/server":                  12,
+		"trim21/bangumi-episode-calendar": 14,
+	} {
+		gotWeek := migrationDueAt(name, cfg).Sub(start) / (7 * 24 * time.Hour)
+		if gotWeek != wantWeek {
+			t.Fatalf("%s week = %d, want %d", name, gotWeek, wantWeek)
+		}
+		sum := migrationHash(name)
+		if got := binary.BigEndian.Uint64(sum[:8]) % 20; got != uint64(wantWeek) {
+			t.Fatalf("%s hash bucket = %d, want %d", name, got, wantWeek)
+		}
+	}
+	custom := cfg
+	custom.MigrationWeeks = 10
+	if due := migrationDueAt("bangumi/server", custom); !due.Before(start.AddDate(0, 0, 10*7)) {
+		t.Fatalf("custom week count produced out-of-range schedule: %s", due)
 	}
 }
 
