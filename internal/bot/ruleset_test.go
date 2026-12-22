@@ -17,6 +17,9 @@ func TestGetBranchRequirementsAndResolveMergeMethod(t *testing.T) {
 	ctx := context.Background()
 	var requests atomic.Int32
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/o/r" {
+			return jsonHTTPResponse(req, http.StatusOK, `{"allow_merge_commit":true,"allow_squash_merge":true,"allow_rebase_merge":false}`), nil
+		}
 		if req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/rules/branches/master" {
 			requests.Add(1)
 			body := `[
@@ -146,7 +149,37 @@ func TestResolveMergeMethodIntersection(t *testing.T) {
 		t.Fatal("expected merge method error")
 	}
 	req.AllowedMergeMethods = nil
+	if _, err := resolveMergeMethod("", req); err == nil {
+		t.Fatal("expected error when no merge method is allowed")
+	}
+	req.HasAllowedMergeMethods = false
 	if method, err := resolveMergeMethod("merge", req); err != nil || method != "merge" {
 		t.Fatalf("unrestricted method = %q, %v", method, err)
+	}
+}
+
+func TestGetBranchRequirementsUsesRepositoryMergeSettings(t *testing.T) {
+	ctx := context.Background()
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/o/r" {
+			return jsonHTTPResponse(req, http.StatusOK, `{"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":false}`), nil
+		}
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/rules/branches/master" {
+			return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+		}
+		return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(nil, nil, ".github/maintenance-bot.yaml")
+	repo := &store.Repo{FullName: "o/r", Owner: "o", Name: "r", DefaultBranch: "master"}
+	req, err := engine.getBranchRequirements(ctx, rest, repo, "master")
+	if err != nil {
+		t.Fatalf("getBranchRequirements: %v", err)
+	}
+	if method, err := resolveMergeMethod("", req); err != nil || method != "squash" {
+		t.Fatalf("repository-only merge method = %q, %v", method, err)
 	}
 }

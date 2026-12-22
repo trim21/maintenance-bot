@@ -483,10 +483,9 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 		req, reqErr := e.getBranchRequirements(ctx, cp.rest, repo, state.BaseBranch)
 		if reqErr != nil {
 			log.Warn().Err(reqErr).Str("repo", repo.FullName).Str("branch", state.BaseBranch).Msg("read branch requirements failed")
-		} else {
-			requirements = req
-			blockedReason = branchRequirementBlockers(state, req)
 		}
+		requirements = req
+		blockedReason = branchRequirementBlockers(state, req)
 	}
 
 	if queueAction != nil {

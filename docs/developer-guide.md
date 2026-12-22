@@ -71,7 +71,7 @@ internal/
      - 求值所有规则（`rules.EvaluateRules` 生成结果树）；
      - 如果 PR 修改了 `.github/maintenance-bot.yaml`，用 `rules.ParseConfig` 校验 head 上的新配置文件并更新 `Configuration` check run；配置非法时阻止入队/合并；
      - 创建/更新名为 `Summary` 的 check run，把每条规则和每个条件的匹配情况写进 check 详情页；
-     - 直接请求分支 rules API 原始 JSON，解析 `allowed_merge_methods` / `required_approving_review_count` / code owner / required reviewers / review thread resolution / required status checks / `require_extra_approval_for_unattributed_changes`（带 30 秒内存缓存，权限不足时回退为空要求）；
+     - 读取仓库 `allow_merge_commit` / `allow_squash_merge` / `allow_rebase_merge`，并直接请求分支 rules API 原始 JSON，解析 `allowed_merge_methods` / `required_approving_review_count` / code owner / required reviewers / review thread resolution / required status checks / `require_extra_approval_for_unattributed_changes`（两者合并方式取交集；带 30 秒内存缓存，权限不足时降级）；
      - 执行 label action；
      - draft、配置非法或 ruleset 要求不满足时阻止入队/合并（已入队的会移除并更新 `Merge Queue` check）；否则入队 queue 或直接 merge，并更新 `Merge Queue` check 状态；
      - 若 `queue_blocks` 存在同一 head SHA 的失败记录，则跳过自动重新入队并在 `Merge Queue` check 显示 `Blocked`，直到新 commit、该 PR 的事件或手动 `requeue`；
@@ -165,7 +165,7 @@ type Condition interface {
   - 查找该队列的匹配规则：
     - closed/draft/冲突 → 出队；
     - `CommitsBehind > 0` → `UpdateBranch` 把 base 合并进 head，然后返回等待新 CI；失败则出队并更新 `Merge Queue` check；
-    - mergeable 且条件满足 → 解析队列规则 `merge_method`（为空时使用 branch ruleset 允许的方法）并合并；合并成功清理 `queued_label`，永久合并失败出队并记录原因，临时 GitHub 错误保留队列项并返回错误让 worker 重试；
+    - mergeable 且条件满足 → 解析队列规则 `merge_method`（为空时使用仓库设置与 branch ruleset 交集允许的方法）并合并；合并成功清理 `queued_label`，永久合并失败出队并记录原因，临时 GitHub 错误保留队列项并返回错误让 worker 重试；
     - 条件不满足：若引用的 check 有 failure → 出队；若 pending/missing → 更新 `Merge Queue` check 并等待；否则（确定不满足）→ 出队；
   - 出队时删除队列表记录、移除 `queued_label`、添加 `dequeued_label`，并更新 `Merge Queue` check 的原因；只有确定性失败（draft、配置非法、ruleset 不满足、check 失败、merge method 不合法、永久 4xx）写入 `queue_blocks`；冲突、时间/条件不满足、临时 5xx/网络错误不写永久 block，下一次扫描可重新尝试；
   - 每轮最多迭代 50 次，避免异常情况下无限循环。

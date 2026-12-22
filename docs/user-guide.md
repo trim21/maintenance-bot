@@ -83,7 +83,7 @@ Bot 会在 PR 的当前 head commit 上创建或更新名为 `Merge Queue` 的 c
 
 Bot 会读取仓库分支 ruleset 的要求并在合并前校验：
 
-- `allowed_merge_methods`：队列规则未显式设置 `merge_method` 时，使用 ruleset 允许的方法；显式配置了不被允许的方法时阻止合并；
+- 仓库设置和 ruleset 的合并方式：先读取仓库的 `allow_merge_commit` / `allow_squash_merge` / `allow_rebase_merge`，再与 ruleset 的 `allowed_merge_methods` 取交集；队列规则未显式设置 `merge_method` 时从允许的方法中选择（优先 merge > squash > rebase），显式配置了不被允许的方法时阻止合并；
 - `required_approving_review_count`：审批数不足时阻止入队/合并；
 - code owner review、required reviewers、`required_review_thread_resolution`：review thread 未全部解决或 review decision 未通过时阻止；
 - `required_status_checks`：同名 check 有任意一个 success/neutral/skipped 即满足，失败或仍在等待时阻止；
@@ -233,7 +233,7 @@ pull_request_rules:
   1. 若 PR 已关闭、是 draft、配置校验失败、或分支 ruleset 要求更多审批，出队/阻止合并；
   2. 若 PR 与 base 冲突，出队；
   3. 若 `commits-behind > 0`，调用 GitHub update-branch 把 base 合并进 head，等待新 head 的 CI；update-branch 失败也会出队并在 `Merge Queue` check 说明原因；
-  4. 规则条件重新满足、PR mergeable 且满足分支 ruleset 合并方式时，按规则配置或 ruleset 允许的 `merge_method` 合并，继续处理下一个 PR；
+  4. 规则条件重新满足、PR mergeable 且满足仓库/ruleset 合并方式时，按规则配置或仓库与 ruleset 共同允许的 `merge_method` 合并，继续处理下一个 PR；
   5. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等（不会自动超时；可以用 `@maintenance-bot dequeue` 手动移出卡住的队头）；如果 check 失败或条件确定不满足，出队并处理下一个；
   6. merge API 失败时会出队并在 `Merge Queue` check 中显示具体错误，避免队头永久阻塞；
 - 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`；
