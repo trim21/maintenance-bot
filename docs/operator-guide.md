@@ -175,7 +175,7 @@ Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yaml` 时还会�
 
 服务启动后会在后台定期检查已安装仓库：默认分支存在 `.github/mergify.yml`、不存在 `.github/maintenance-bot.yaml` 且尚未创建过迁移 PR 时，自动创建迁移分支和 PR（删除旧 `.github/mergify.yml`，新增转换并校验过的 `.github/maintenance-bot.yaml`）。迁移 PR 不会自动添加 `ci:auto-merge`。
 
-- 调度按 `sha256(owner/repo) % MIGRATION_WEEKS` 分配周偏移，从 `MIGRATION_START`（默认 `2026-12-20`）起每个周日批次到期，并在周日内的确定性小时槽位触发；默认 30 周窗口覆盖 2026-12-20 至 2027-07-11，早于 Mergify 下线时间。修改配置中的周数后，未处理仓库会在下次 tick 按新窗口重算到期时间，已打开/已跳过等已有状态保持不变。
+- 调度按 `sha256(owner/repo) % MIGRATION_WEEKS` 分配周偏移，从 `MIGRATION_START`（默认 `2026-12-20`）起每个周日批次到期，并在周日内的确定性小时槽位触发；默认 30 周窗口覆盖 2026-12-20 至 2027-07-11，早于 Mergify 下线时间。未尝试过的仓库不持久化到期时间，每次都按仓库名实时计算；`migration_next_attempt_at` 仅用于失败重试、创建租约或打开 PR 的刷新时间。
 - 迁移分支优先使用 `ci/maintenance-bot-migrate-config`；如果与仓库已有分支 ref 冲突，回退到 `maintenance-bot/migrate-config`。
 - 迁移 PR 状态记录在 `repos.migration_*` 列：`not_created`、`creating`、`open`、`merged`、`closed`、`failed`、`skipped`。`open` 会定期通过 GitHub API 刷新；用户关闭的 PR 记录为 `closed`，不会自动重建；配置转换等永久错误记录为 `failed`；权限不足或临时 GitHub 错误会保留为未创建并按小时重试，补足权限后自动继续。
 - 需要 GitHub App 的 `Contents: Read and write` 权限；缺少写权限时迁移状态会变为 `failed` 并在 `migration_error` 中记录原因。

@@ -44,7 +44,7 @@ func testMigrationConfig() Config {
 	}
 }
 
-func TestInitializeMigrationSchedulesReschedulesPendingRepos(t *testing.T) {
+func TestInitializeMigrationStateClearsLegacySchedule(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
 	if err != nil {
@@ -52,7 +52,7 @@ func TestInitializeMigrationSchedulesReschedulesPendingRepos(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	cfg := testMigrationConfig()
-	makeRepo := func(name, state string, next int64, errText string) {
+	makeRepo := func(name, state string, next int64, errText string) store.Repo {
 		t.Helper()
 		repo := store.Repo{FullName: "o/" + name, Owner: "o", Name: name, InstallationID: 1, DefaultBranch: "master"}
 		if err := st.UpsertRepo(ctx, repo); err != nil {
@@ -64,20 +64,28 @@ func TestInitializeMigrationSchedulesReschedulesPendingRepos(t *testing.T) {
 		if err := st.UpdateRepoMigration(ctx, repo); err != nil {
 			t.Fatal(err)
 		}
+		return repo
 	}
 	makeRepo("pending", migrationStateNotCreated, 999, "")
 	makeRepo("retry", migrationStateNotCreated, 555, "temporary error")
 	makeRepo("open", migrationStateOpen, 999, "")
+	freshRepo := makeRepo("fresh", "", 0, "")
 	engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
-	if err := engine.InitializeMigrationSchedules(ctx, cfg); err != nil {
-		t.Fatalf("InitializeMigrationSchedules: %v", err)
+	if err := engine.InitializeMigrationState(ctx); err != nil {
+		t.Fatalf("InitializeMigrationState: %v", err)
 	}
 	pending, err := st.GetRepo(ctx, "o/pending")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := migrationDueAt("o/pending", cfg).Unix(); pending.MigrationNextAttemptAt != want {
-		t.Fatalf("pending next attempt = %d, want %d", pending.MigrationNextAttemptAt, want)
+	if pending.MigrationNextAttemptAt != 0 {
+		t.Fatalf("pending next attempt = %d, want 0", pending.MigrationNextAttemptAt)
+	}
+	if migrationCandidateDue(*pending, migrationDueAt("o/pending", cfg).Add(-time.Second), cfg) {
+		t.Fatal("pending repo should not be due before its computed schedule")
+	}
+	if !migrationCandidateDue(*pending, migrationDueAt("o/pending", cfg), cfg) {
+		t.Fatal("pending repo should be due at its computed schedule")
 	}
 	retry, err := st.GetRepo(ctx, "o/retry")
 	if err != nil {
@@ -92,6 +100,16 @@ func TestInitializeMigrationSchedulesReschedulesPendingRepos(t *testing.T) {
 	}
 	if open.MigrationNextAttemptAt != 999 || open.MigrationState != migrationStateOpen {
 		t.Fatalf("open state changed: %+v", open)
+	}
+	fresh, err := st.GetRepo(ctx, "o/fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.MigrationState != "" || fresh.MigrationNextAttemptAt != 0 || freshRepo.MigrationState != "" {
+		t.Fatalf("fresh repo was modified before first attempt: %+v", fresh)
+	}
+	if !migrationCandidateDue(*fresh, migrationDueAt("o/fresh", cfg), cfg) {
+		t.Fatal("fresh repo should be due at its computed schedule")
 	}
 }
 

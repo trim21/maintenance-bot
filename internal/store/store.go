@@ -364,15 +364,13 @@ func (s *Store) UpdateRepoMigration(ctx context.Context, r Repo) error {
 	return nil
 }
 
-func (s *Store) ListReposDueForMigrationCreate(ctx context.Context, now int64) ([]Repo, error) {
+func (s *Store) ListReposForMigrationCreate(ctx context.Context) ([]Repo, error) {
 	var repos []Repo
-	err := s.db.SelectContext(ctx, &repos, s.rebind(
-		`SELECT `+repoColumns+` FROM repos
-		 WHERE migration_state IN ('not_created', 'creating') AND migration_next_attempt_at <= ?
-		 ORDER BY migration_next_attempt_at, repo LIMIT 20`,
-	), now)
+	err := s.db.SelectContext(ctx, &repos, `SELECT `+repoColumns+` FROM repos
+		 WHERE migration_state IN ('', 'not_created', 'creating')
+		 ORDER BY repo`)
 	if err != nil {
-		return nil, fmt.Errorf("list repos due for migration: %w", err)
+		return nil, fmt.Errorf("list repos for migration create: %w", err)
 	}
 	return repos, nil
 }
