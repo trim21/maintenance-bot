@@ -175,7 +175,7 @@ func TestRunMigrationTickCreatesMigrationPR(t *testing.T) {
 	if deletedBranch != migrationBranch || deletedSHA != "legacysha" {
 		t.Fatalf("deleted branch=%q sha=%q", deletedBranch, deletedSHA)
 	}
-	if prBody["head"] != migrationBranch || prBody["base"] != "master" {
+	if prBody["head"] != migrationBranch || prBody["base"] != "master" || prBody["title"] != migrationPRTitle {
 		t.Fatalf("pull request body = %+v", prBody)
 	}
 }
@@ -259,6 +259,80 @@ func TestCreateMigrationBranchFallback(t *testing.T) {
 	}
 	if len(refs) != 2 || refs[1] != "refs/heads/"+migrationFallbackBranch {
 		t.Fatalf("refs = %v", refs)
+	}
+}
+
+func TestRefreshMigrationPRUpdatesLegacyTitle(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name        string
+		title       string
+		wantPatched bool
+	}{
+		{name: "legacy title", title: legacyMigrationPRTitle, wantPatched: true},
+		{name: "custom title", title: "custom migration title", wantPatched: false},
+		{name: "current title", title: migrationPRTitle, wantPatched: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			repo := store.Repo{FullName: "o/r", Owner: "o", Name: "r", InstallationID: 1, DefaultBranch: "master"}
+			if err := st.UpsertRepo(ctx, repo); err != nil {
+				t.Fatal(err)
+			}
+			repo.MigrationState = migrationStateOpen
+			repo.MigrationPRNumber = 12
+			repo.MigrationNextAttemptAt = 100
+			if err := st.UpdateRepoMigration(ctx, repo); err != nil {
+				t.Fatal(err)
+			}
+			var patched bool
+			var patchedTitle string
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch {
+				case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls/12":
+					return jsonHTTPResponse(req, http.StatusOK, fmt.Sprintf(`{"number":12,"state":"open","merged":false,"title":%q}`, tc.title)), nil
+				case req.Method == http.MethodPatch && req.URL.Path == "/repos/o/r/pulls/12":
+					var body struct {
+						Title string `json:"title"`
+					}
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						t.Fatalf("decode pull request edit: %v", err)
+					}
+					patched = true
+					patchedTitle = body.Title
+					return jsonHTTPResponse(req, http.StatusOK, fmt.Sprintf(`{"number":12,"state":"open","merged":false,"title":%q}`, body.Title)), nil
+				default:
+					return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+				}
+			})
+			rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
+			engine.tokenClient = &clientPair{rest: rest}
+			if err := engine.RunMigrationTick(ctx, time.Unix(200, 0), testMigrationConfig()); err != nil {
+				t.Fatalf("RunMigrationTick: %v", err)
+			}
+			if patched != tc.wantPatched {
+				t.Fatalf("patched = %v, want %v", patched, tc.wantPatched)
+			}
+			if tc.wantPatched && patchedTitle != migrationPRTitle {
+				t.Fatalf("patched title = %q, want %q", patchedTitle, migrationPRTitle)
+			}
+			got, err := st.GetRepo(ctx, repo.FullName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.MigrationState != migrationStateOpen || got.MigrationNextAttemptAt != time.Unix(200, 0).Add(migrationCheckInterval).Unix() {
+				t.Fatalf("state = %+v", got)
+			}
+		})
 	}
 }
 
