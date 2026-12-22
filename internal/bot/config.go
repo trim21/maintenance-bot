@@ -34,7 +34,7 @@ func LoadCommonConfigFromEnv() (Config, error) {
 		ScanInterval:   2 * time.Hour,
 		AutoMigrate:    true,
 		MigrationStart: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC),
-		MigrationWeeks: 30,
+		MigrationWeeks: 20,
 	}
 
 	if v := os.Getenv("CONCURRENCY"); v != "" {

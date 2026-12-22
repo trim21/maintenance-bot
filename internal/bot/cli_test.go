@@ -74,7 +74,7 @@ func TestLoadCommonConfigFromEnv(t *testing.T) {
 	if cfg.Concurrency != 4 || cfg.ScanInterval.String() != "2h0m0s" || cfg.ConfigPath != ".github/maintenance-bot.yaml" || cfg.AppSlug != "maintenance-bot" {
 		t.Fatalf("default config = %+v", cfg)
 	}
-	if !cfg.AutoMigrate || cfg.MigrationStart.Format("2006-01-02") != "2026-12-20" || cfg.MigrationWeeks != 30 {
+	if !cfg.AutoMigrate || cfg.MigrationStart.Format("2006-01-02") != "2026-12-20" || cfg.MigrationWeeks != 20 {
 		t.Fatalf("default migration config = %+v", cfg)
 	}
 
