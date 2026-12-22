@@ -270,6 +270,7 @@ func TestRefreshMigrationPRUpdatesLegacyTitle(t *testing.T) {
 		wantPatched bool
 	}{
 		{name: "legacy title", title: legacyMigrationPRTitle, wantPatched: true},
+		{name: "previous title", title: previousMigrationPRTitle, wantPatched: true},
 		{name: "custom title", title: "custom migration title", wantPatched: false},
 		{name: "current title", title: migrationPRTitle, wantPatched: false},
 	}

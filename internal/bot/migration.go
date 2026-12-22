@@ -30,8 +30,9 @@ const (
 	migrationRetryDelay     = time.Hour
 	migrationCreateLease    = 15 * time.Minute
 
-	migrationPRTitle       = "ci: migrate .github/mergify.yml to .github/maintenance-bot.yaml"
-	legacyMigrationPRTitle = "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
+	migrationPRTitle         = "ci: migrate Mergify to maintenance-bot"
+	legacyMigrationPRTitle   = "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
+	previousMigrationPRTitle = "ci: migrate .github/mergify.yml to .github/maintenance-bot.yaml"
 )
 
 var defaultMigrationStart = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
@@ -353,7 +354,7 @@ func (e *Engine) refreshMigrationPR(ctx context.Context, repo store.Repo, now ti
 		repo.MigrationState = migrationStateClosed
 		repo.MigrationNextAttemptAt = 0
 	} else {
-		if pr.GetTitle() == legacyMigrationPRTitle {
+		if pr.GetTitle() == legacyMigrationPRTitle || pr.GetTitle() == previousMigrationPRTitle {
 			title := migrationPRTitle
 			if _, _, err := cp.rest.PullRequests.Edit(ctx, repo.Owner, repo.Name, repo.MigrationPRNumber, &github.PullRequest{Title: &title}); err != nil {
 				repo.MigrationState = migrationStateOpen
