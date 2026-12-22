@@ -30,9 +30,10 @@ const (
 	migrationRetryDelay     = time.Hour
 	migrationCreateLease    = 15 * time.Minute
 
-	migrationPRTitle         = "ci: migrate Mergify to maintenance-bot"
-	legacyMigrationPRTitle   = "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
-	previousMigrationPRTitle = "ci: migrate .github/mergify.yml to .github/maintenance-bot.yaml"
+	migrationPRTitle           = "ci: migrate Mergify to maintenance-bot"
+	legacyMigrationPRTitle     = "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
+	previousMigrationPRTitle   = "ci: migrate .github/mergify.yml to .github/maintenance-bot.yaml"
+	migrationUnavailableReason = "repository does not allow pull requests"
 )
 
 var defaultMigrationStart = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
@@ -187,6 +188,13 @@ func (e *Engine) attemptMigration(ctx context.Context, repo *store.Repo, now tim
 		return fail(err)
 	}
 	rest := cp.rest
+	allowed, err := repositoryAllowsPullRequests(ctx, rest, repo.Owner, repo.Name)
+	if err != nil {
+		return fail(err)
+	}
+	if !allowed {
+		return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now, migrationUnavailableReason)
+	}
 	defaultBranch := repo.DefaultBranch
 	if defaultBranch == "" {
 		defaultBranch = "master"
@@ -213,17 +221,17 @@ func (e *Engine) attemptMigration(ctx context.Context, repo *store.Repo, now tim
 		return fail(err)
 	}
 	if hasNew {
-		return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now)
+		return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now, "")
 	}
 	legacyFile, _, _, err := rest.Repositories.GetContents(ctx, repo.Owner, repo.Name, ".github/mergify.yml", &github.RepositoryContentGetOptions{Ref: defaultBranch})
 	if err != nil {
 		if isNotFound(err) {
-			return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now)
+			return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now, "")
 		}
 		return fail(err)
 	}
 	if legacyFile == nil {
-		return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now)
+		return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now, "")
 	}
 	legacySHA := legacyFile.GetSHA()
 	repo.MigrationLegacySHA = legacySHA
@@ -248,9 +256,7 @@ func (e *Engine) attemptMigration(ctx context.Context, repo *store.Repo, now tim
 		return fail(err)
 	}
 	cleanupBranch := func() {
-		if _, deleteErr := rest.Git.DeleteRef(ctx, repo.Owner, repo.Name, "heads/"+branch); deleteErr != nil {
-			log.Warn().Err(deleteErr).Str("repo", repo.FullName).Str("branch", branch).Msg("cleanup migration branch failed")
-		}
+		deleteMigrationBranch(ctx, rest, repo, branch)
 	}
 	message := "Add .github/maintenance-bot.yaml migrated from Mergify"
 	if _, _, err := rest.Repositories.CreateFile(ctx, repo.Owner, repo.Name, ".github/maintenance-bot.yaml", &github.RepositoryContentFileOptions{
@@ -305,12 +311,21 @@ func (e *Engine) setMigrationState(ctx context.Context, repo *store.Repo, state,
 	return e.store.UpdateRepoMigration(ctx, *repo)
 }
 
-func (e *Engine) markMigrationSkipped(ctx context.Context, repo *store.Repo, state string, now time.Time) error {
+func (e *Engine) markMigrationSkipped(ctx context.Context, repo *store.Repo, state string, now time.Time, reason string) error {
 	repo.MigrationState = state
 	repo.MigrationNextAttemptAt = 0
 	repo.MigrationLastCheckedAt = now.Unix()
-	repo.MigrationError = ""
+	repo.MigrationError = reason
 	return e.store.UpdateRepoMigration(ctx, *repo)
+}
+
+func deleteMigrationBranch(ctx context.Context, rest *github.Client, repo *store.Repo, branch string) {
+	if branch == "" {
+		return
+	}
+	if _, err := rest.Git.DeleteRef(ctx, repo.Owner, repo.Name, "heads/"+branch); err != nil && !isNotFound(err) {
+		log.Warn().Err(err).Str("repo", repo.FullName).Str("branch", branch).Msg("cleanup migration branch failed")
+	}
 }
 
 func (e *Engine) recordMigrationFailure(ctx context.Context, repo *store.Repo, now time.Time, err error) error {
@@ -342,6 +357,25 @@ func (e *Engine) refreshMigrationPR(ctx context.Context, repo store.Repo, now ti
 	cp, err := e.getClients(repo.InstallationID)
 	if err != nil {
 		return err
+	}
+	allowed, err := repositoryAllowsPullRequests(ctx, cp.rest, repo.Owner, repo.Name)
+	if err != nil {
+		repo.MigrationLastCheckedAt = now.Unix()
+		repo.MigrationError = err.Error()
+		if isNotFound(err) {
+			repo.MigrationState = migrationStateClosed
+			repo.MigrationNextAttemptAt = 0
+		} else {
+			repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
+		}
+		if updateErr := e.store.UpdateRepoMigration(ctx, repo); updateErr != nil {
+			return updateErr
+		}
+		return err
+	}
+	if !allowed {
+		deleteMigrationBranch(ctx, cp.rest, &repo, repo.MigrationBranch)
+		return e.markMigrationSkipped(ctx, &repo, migrationStateSkipped, now, migrationUnavailableReason)
 	}
 	pr, _, err := cp.rest.PullRequests.Get(ctx, repo.Owner, repo.Name, repo.MigrationPRNumber)
 	if err != nil {

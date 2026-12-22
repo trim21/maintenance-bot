@@ -40,6 +40,26 @@ queue_rules:
     update_method: merge
 `
 
+func TestMigrateRepoRejectsPullRequestsDisabled(t *testing.T) {
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/o/r" {
+			return jsonHTTPResponse(req, http.StatusOK, `{"name":"r","full_name":"o/r","default_branch":"master","has_pull_requests":false}`), nil
+		}
+		t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+		return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = MigrateRepo(context.Background(), &Clients{REST: rest}, MigrateOptions{
+		Owner: "o", Name: "r", Repo: "o/r", Branch: "ci/maintenance-bot-migrate-config",
+	})
+	if err == nil || !strings.Contains(err.Error(), "does not allow pull requests") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestParseMigrateArgs(t *testing.T) {
 	opts, err := ParseMigrateArgs([]string{"--repo", "trim21/demo"})
 	if err != nil {
