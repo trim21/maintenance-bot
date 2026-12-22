@@ -110,6 +110,9 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 	var pullRequestBody map[string]any
 	var createdFilePath string
 	var createdBranch string
+	var deletedFilePath string
+	var deletedBranch string
+	var deletedSHA string
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r":
@@ -118,8 +121,23 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/mergify.yml":
 			encoded := base64.StdEncoding.EncodeToString([]byte(legacyConfigForMigrate))
-			body := fmt.Sprintf(`{"type":"file","name":"mergify.yml","path":".github/mergify.yml","encoding":"base64","content":%q,"size":%d}`, encoded, len(legacyConfigForMigrate))
+			body := fmt.Sprintf(`{"type":"file","name":"mergify.yml","path":".github/mergify.yml","sha":"legacysha","encoding":"base64","content":%q,"size":%d}`, encoded, len(legacyConfigForMigrate))
 			return jsonHTTPResponse(req, http.StatusOK, body), nil
+		case req.Method == http.MethodDelete && req.URL.Path == "/repos/o/r/contents/.github/mergify.yml":
+			var body struct {
+				Message string `json:"message"`
+				Branch  string `json:"branch"`
+				SHA     string `json:"sha"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Errorf("decode delete file: %v", err)
+			}
+			mu.Lock()
+			deletedFilePath = req.URL.Path
+			deletedBranch = body.Branch
+			deletedSHA = body.SHA
+			mu.Unlock()
+			return jsonHTTPResponse(req, http.StatusOK, `{"commit":{"sha":"delsha"}}`), nil
 		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/branches/master":
 			return jsonHTTPResponse(req, http.StatusOK, `{"name":"master","commit":{"sha":"basesha"}}`), nil
 		case req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/git/ref/heads/"):
@@ -173,6 +191,9 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 	defer mu.Unlock()
 	if createdFilePath != "/repos/o/r/contents/.github/maintenance-bot.yaml" || createdBranch != "ci/maintenance-bot-migrate-config" {
 		t.Fatalf("created file path=%q branch=%q", createdFilePath, createdBranch)
+	}
+	if deletedFilePath != "/repos/o/r/contents/.github/mergify.yml" || deletedBranch != "ci/maintenance-bot-migrate-config" || deletedSHA != "legacysha" {
+		t.Fatalf("deleted file path=%q branch=%q sha=%q", deletedFilePath, deletedBranch, deletedSHA)
 	}
 	if pullRequestBody["head"] != "ci/maintenance-bot-migrate-config" || pullRequestBody["base"] != "master" {
 		t.Fatalf("pull request body = %+v", pullRequestBody)

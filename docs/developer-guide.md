@@ -106,7 +106,7 @@ maintenance-bot migrate --repo owner/name [--branch ci/maintenance-bot-migrate-c
 ```
 
 - `internal/migrate/migrate.go` 定义旧配置结构（yaml KnownFields 严格解析），把旧字段、运算符、逻辑组合和 action 映射成新配置结构，输出前调用 `rules.ParseConfig` 校验；
-- `internal/bot/migrate.go` 负责检查目标文件/分支是否已存在、读取旧配置、创建迁移分支、提交新配置文件并创建 PR；`--dry-run` 只返回转换结果；
+- `internal/bot/migrate.go` 负责检查目标文件/分支是否已存在、读取旧配置、创建迁移分支、提交新配置文件、删除旧 `.github/mergify.yml` 并创建 PR；`--dry-run` 只返回转换结果；
 - 测试覆盖典型配置、正则/锚点转换、未知字段/action 报错、dry-run 以及创建 PR 的 GitHub API 调用流程。
 
 ## 规则引擎（`internal/rules`）

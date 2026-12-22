@@ -153,7 +153,7 @@ GITHUB_TOKEN=github_pat_xxx ./maintenance-bot run --repo owner/repo --pr 123
 
 ### 从 `.github/mergify.yml` 自动迁移
 
-使用个人 token 可以把现有仓库的 `.github/mergify.yml` 转换成 `.github/maintenance-bot.yaml`，并创建迁移 PR：
+使用个人 token 可以把现有仓库的 `.github/mergify.yml` 转换成 `.github/maintenance-bot.yaml`，并在迁移 PR 中删除旧的 `.github/mergify.yml`：
 
 ```sh
 GITHUB_TOKEN=github_pat_xxx ./maintenance-bot migrate --repo owner/repo

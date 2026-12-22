@@ -117,8 +117,25 @@ func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]
 		return nil, "", fmt.Errorf("create .github/maintenance-bot.yaml on %s: %w", opts.Branch, err)
 	}
 
-	title := "Add .github/maintenance-bot.yaml"
-	body := "This pull request adds `.github/maintenance-bot.yaml`, converted from `.github/mergify.yml` and validated against the maintenance-bot configuration syntax.\n\nThe original `.github/mergify.yml` is kept so the two configurations can coexist during migration."
+	legacyFile, _, _, err := rest.Repositories.GetContents(ctx, opts.Owner, opts.Name, ".github/mergify.yml", &github.RepositoryContentGetOptions{Ref: opts.Branch})
+	if err != nil {
+		return nil, "", fmt.Errorf("get .github/mergify.yml on %s: %w", opts.Branch, err)
+	}
+	legacySHA := legacyFile.GetSHA()
+	if legacySHA == "" {
+		return nil, "", fmt.Errorf(".github/mergify.yml on %s has no SHA", opts.Branch)
+	}
+	deleteMessage := "Remove .github/mergify.yml after migration"
+	if _, _, err := rest.Repositories.DeleteFile(ctx, opts.Owner, opts.Name, ".github/mergify.yml", &github.RepositoryContentFileOptions{
+		Message: &deleteMessage,
+		Branch:  &branch,
+		SHA:     &legacySHA,
+	}); err != nil {
+		return nil, "", fmt.Errorf("delete .github/mergify.yml on %s: %w", opts.Branch, err)
+	}
+
+	title := "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
+	body := "This pull request adds `.github/maintenance-bot.yaml`, converted from `.github/mergify.yml` and validated against the maintenance-bot configuration syntax.\n\nThe old `.github/mergify.yml` is removed after migration."
 	pr, _, err := rest.PullRequests.Create(ctx, opts.Owner, opts.Name, github.CreatePullRequest{
 		Title: &title,
 		Head:  opts.Branch,
