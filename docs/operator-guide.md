@@ -32,7 +32,7 @@
 
 | 权限 | 级别 | 用途 |
 | --- | --- | --- |
-| Contents | Read | 读取默认分支上的 `.github/maintenance-bot.yaml` |
+| Contents | Read and write | 读取默认分支配置，以及自动创建迁移分支、写入/删除配置文件并打开迁移 PR（不需要自动迁移时可仅授予 Read） |
 | Pull requests | Read and write | 读取/更新 PR、合并 PR、调用 update-branch |
 | Issues | Read and write | 给 PR 添加/删除 label（GitHub label API 属于 Issues 权限） |
 | Checks | Read and write | 读取 check run 状态并创建/更新 Summary、Configuration、Merge Queue check run |
@@ -130,6 +130,9 @@ docker run -d --name maintenance-bot \
 | `DATABASE_URL` | `data/maintenance-bot.db` | SQLite 文件路径；`postgres://...` 或 `postgresql://...` 使用 PostgreSQL |
 | `CONCURRENCY` | `4` | worker 并发数 |
 | `SCAN_INTERVAL` | `2h` | 仓库空闲多久后触发全量重扫；`0` 关闭。有 webhook 事件时即时触发扫描，只有连续无事件的空闲仓库才会在后台定时检查时被重扫（后台每分钟只查询数据库，不请求 GitHub API），用于发现时间条件、等待中的队列 PR，同时刷新默认分支 SHA 并清理旧 check run / delivery 记录 |
+| `AUTO_MIGRATE` | `true` | 自动检测仍使用 `.github/mergify.yml` 的仓库并创建迁移 PR；设为 `false` 关闭 |
+| `MIGRATION_START` | `2026-12-20` | 自动迁移的起始周日（UTC）；按仓库名哈希分配到后续每个周日批次 |
+| `MIGRATION_WEEKS` | `40` | 自动迁移窗口的周数；默认从 `2026-12-20` 起 40 周内完成 |
 | `CONFIG_PATH` | `.github/maintenance-bot.yaml` | 仓库内配置文件路径 |
 | `GITHUB_APP_SLUG` | `maintenance-bot` | 首页安装链接使用的 GitHub App slug |
 | `GITHUB_TOKEN` / `GH_TOKEN` | 仅 CLI 模式必填 | CLI 模式使用的个人 GitHub token |
@@ -168,12 +171,21 @@ GITHUB_TOKEN=github_pat_xxx ./maintenance-bot migrate --repo owner/repo
 
 Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yaml` 时还会自动创建 `Configuration` check run 校验新配置的合法性（需要 Checks 权限为 Read and write）；校验会检查完整的配置 schema 和条件语法，而不仅仅是 YAML 是否合法。
 
+### Webhook 模式的自动迁移
+
+服务启动后会在后台定期检查已安装仓库：默认分支存在 `.github/mergify.yml`、不存在 `.github/maintenance-bot.yaml` 且尚未创建过迁移 PR 时，自动创建迁移分支和 PR（删除旧 `.github/mergify.yml`，新增转换并校验过的 `.github/maintenance-bot.yaml`）。迁移 PR 不会自动添加 `ci:auto-merge`。
+
+- 调度按 `sha256(owner/repo) % MIGRATION_WEEKS` 分配周偏移，从 `MIGRATION_START`（默认 `2026-12-20`）起每个周日批次到期，并在周日内的确定性小时槽位触发；默认 40 周窗口覆盖 2026-12-20 至 2027-09-19，早于 Mergify 下线时间。
+- 迁移分支优先使用 `ci/maintenance-bot-migrate-config`；如果与仓库已有分支 ref 冲突，回退到 `maintenance-bot/migrate-config`。
+- 迁移 PR 状态记录在 `repos.migration_*` 列：`not_created`、`creating`、`open`、`merged`、`closed`、`failed`、`skipped`。`open` 会定期通过 GitHub API 刷新；用户关闭的 PR 记录为 `closed`，不会自动重建；配置转换等永久错误记录为 `failed`；权限不足或临时 GitHub 错误会保留为未创建并按小时重试，补足权限后自动继续。
+- 需要 GitHub App 的 `Contents: Read and write` 权限；缺少写权限时迁移状态会变为 `failed` 并在 `migration_error` 中记录原因。
+
 ## 4. 数据库
 
 启动时自动建表（SQLite 和 PostgreSQL 通用）：
 
 - `deliveries`：webhook delivery ID 去重；
-- `repos`：见过的仓库、owner、name、`installation_id`、默认分支名、默认分支最新 commit SHA、更新时间；
+- `repos`：见过的仓库、owner、name、`installation_id`、默认分支名、默认分支最新 commit SHA、更新时间，以及自动迁移状态/PR 信息/重试时间等 `migration_*` 字段；旧数据库启动时会自动补齐缺失列；
 - `jobs`：持久化任务队列（webhook/安装/手动命令/rescan；含 payload、status、attempts、available_at、lease_until、last_error）；HTTP webhook 和 worker 通过它解耦，worker 崩溃或重启后会自动恢复未完成任务；
 - `queue_entries`：PR 入队记录（repo、queue_name、pr_number、enqueued_at）；
 - `repo_configs`：按 `(repo, commit_sha, path)` 缓存的默认分支配置文件内容；
