@@ -2,8 +2,10 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -23,7 +25,28 @@ type branchRequirements struct {
 	RequireCodeOwnerReview        bool
 	RequireReviewers              bool
 	RequireReviewThreadResolution bool
+	RequireExtraApproval          bool
 	RequiredStatusChecks          []string
+}
+
+type rawBranchRule struct {
+	Type       string          `json:"type"`
+	Parameters json.RawMessage `json:"parameters"`
+}
+
+type rawPullRequestParameters struct {
+	AllowedMergeMethods                        []string          `json:"allowed_merge_methods"`
+	RequiredApprovingReviewCount               int               `json:"required_approving_review_count"`
+	RequireCodeOwnerReview                     bool              `json:"require_code_owner_review"`
+	RequiredReviewers                          []json.RawMessage `json:"required_reviewers"`
+	RequireReviewThreadResolution              bool              `json:"required_review_thread_resolution"`
+	RequireExtraApprovalForUnattributedChanges bool              `json:"require_extra_approval_for_unattributed_changes"`
+}
+
+type rawRequiredStatusChecksParameters struct {
+	RequiredStatusChecks []struct {
+		Context string `json:"context"`
+	} `json:"required_status_checks"`
 }
 
 type cachedRequirements struct {
@@ -66,58 +89,80 @@ func (e *Engine) getBranchRequirements(ctx context.Context, rest *github.Client,
 	}
 	e.reqMu.Unlock()
 
-	rules, resp, err := rest.Repositories.ListRulesForBranch(ctx, repo.Owner, repo.Name, branch, nil)
+	path := fmt.Sprintf("repos/%s/%s/rules/branches/%s", url.PathEscape(repo.Owner), url.PathEscape(repo.Name), url.PathEscape(branch))
+	rawReq, reqErr := rest.NewRequest(ctx, http.MethodGet, path, nil)
 	var req branchRequirements
+	var resp *github.Response
+	var err error
+	if reqErr != nil {
+		err = reqErr
+	} else {
+		var rawRules []rawBranchRule
+		resp, err = rest.Do(rawReq, &rawRules)
+		if err == nil {
+			for _, rule := range rawRules {
+				switch rule.Type {
+				case "pull_request":
+					var params rawPullRequestParameters
+					if json.Unmarshal(rule.Parameters, &params) != nil {
+						continue
+					}
+					if len(params.AllowedMergeMethods) > 0 {
+						methods := make([]string, 0, len(params.AllowedMergeMethods))
+						for _, method := range params.AllowedMergeMethods {
+							methods = append(methods, strings.ToLower(method))
+						}
+						if !req.HasAllowedMergeMethods {
+							req.AllowedMergeMethods = methods
+							req.HasAllowedMergeMethods = true
+						} else {
+							req.AllowedMergeMethods = intersectMergeMethods(req.AllowedMergeMethods, methods)
+						}
+					}
+					if params.RequiredApprovingReviewCount > req.RequiredApprovingReviews {
+						req.RequiredApprovingReviews = params.RequiredApprovingReviewCount
+					}
+					if params.RequireCodeOwnerReview {
+						req.RequireCodeOwnerReview = true
+					}
+					if len(params.RequiredReviewers) > 0 {
+						req.RequireReviewers = true
+					}
+					if params.RequireReviewThreadResolution {
+						req.RequireReviewThreadResolution = true
+					}
+					if params.RequireExtraApprovalForUnattributedChanges {
+						req.RequireExtraApproval = true
+					}
+				case "required_status_checks":
+					var params rawRequiredStatusChecksParameters
+					if json.Unmarshal(rule.Parameters, &params) != nil {
+						continue
+					}
+					for _, check := range params.RequiredStatusChecks {
+						if check.Context == "" {
+							continue
+						}
+						found := false
+						for _, existing := range req.RequiredStatusChecks {
+							if existing == check.Context {
+								found = true
+								break
+							}
+						}
+						if !found {
+							req.RequiredStatusChecks = append(req.RequiredStatusChecks, check.Context)
+						}
+					}
+				}
+			}
+		}
+	}
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden) {
 			log.Debug().Err(err).Str("repo", repo.FullName).Str("branch", branch).Msg("branch rules unavailable, skipping ruleset checks")
 		} else {
 			log.Warn().Err(err).Str("repo", repo.FullName).Str("branch", branch).Msg("list branch rules failed")
-		}
-	} else if rules != nil {
-		for _, rule := range rules.PullRequest {
-			params := rule.Parameters
-			if len(params.AllowedMergeMethods) > 0 {
-				methods := make([]string, 0, len(params.AllowedMergeMethods))
-				for _, method := range params.AllowedMergeMethods {
-					methods = append(methods, strings.ToLower(string(method)))
-				}
-				if !req.HasAllowedMergeMethods {
-					req.AllowedMergeMethods = methods
-					req.HasAllowedMergeMethods = true
-				} else {
-					req.AllowedMergeMethods = intersectMergeMethods(req.AllowedMergeMethods, methods)
-				}
-			}
-			if params.RequiredApprovingReviewCount > req.RequiredApprovingReviews {
-				req.RequiredApprovingReviews = params.RequiredApprovingReviewCount
-			}
-			if params.RequireCodeOwnerReview {
-				req.RequireCodeOwnerReview = true
-			}
-			if len(params.RequiredReviewers) > 0 {
-				req.RequireReviewers = true
-			}
-			if params.RequiredReviewThreadResolution {
-				req.RequireReviewThreadResolution = true
-			}
-		}
-		for _, rule := range rules.RequiredStatusChecks {
-			for _, check := range rule.Parameters.RequiredStatusChecks {
-				if check == nil || check.Context == "" {
-					continue
-				}
-				found := false
-				for _, existing := range req.RequiredStatusChecks {
-					if existing == check.Context {
-						found = true
-						break
-					}
-				}
-				if !found {
-					req.RequiredStatusChecks = append(req.RequiredStatusChecks, check.Context)
-				}
-			}
 		}
 	}
 
@@ -136,6 +181,9 @@ func branchRequirementBlockers(state *rules.PRState, req branchRequirements) str
 	}
 	if (req.RequireCodeOwnerReview || req.RequireReviewers) && state.ReviewDecision != "" && state.ReviewDecision != "APPROVED" {
 		return fmt.Sprintf("Branch ruleset requires code owner or required reviewer approval (review decision: %s).", state.ReviewDecision)
+	}
+	if req.RequireExtraApproval && state.ReviewDecision == "REVIEW_REQUIRED" {
+		return "Branch ruleset requires extra approval for unattributed changes."
 	}
 	var failedChecks, pendingChecks []string
 	for _, name := range req.RequiredStatusChecks {

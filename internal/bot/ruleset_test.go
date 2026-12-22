@@ -20,7 +20,7 @@ func TestGetBranchRequirementsAndResolveMergeMethod(t *testing.T) {
 		if req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/rules/branches/master" {
 			requests.Add(1)
 			body := `[
-				{"type":"pull_request","ruleset_id":1,"ruleset_source":"o/r","ruleset_source_type":"Repository","parameters":{"allowed_merge_methods":["squash"],"required_approving_review_count":2,"require_code_owner_review":true,"required_reviewers":[{"reviewer":{"id":1,"type":"User"}}],"required_review_thread_resolution":true}},
+				{"type":"pull_request","ruleset_id":1,"ruleset_source":"o/r","ruleset_source_type":"Repository","parameters":{"allowed_merge_methods":["squash"],"required_approving_review_count":2,"require_code_owner_review":true,"required_reviewers":[{"reviewer":{"id":1,"type":"User"}}],"required_review_thread_resolution":true,"require_extra_approval_for_unattributed_changes":true}},
 				{"type":"required_status_checks","ruleset_id":1,"ruleset_source":"o/r","ruleset_source_type":"Repository","parameters":{"required_status_checks":[{"context":"lint"},{"context":"test"}]}}
 			]`
 			return jsonHTTPResponse(req, http.StatusOK, body), nil
@@ -43,7 +43,7 @@ func TestGetBranchRequirementsAndResolveMergeMethod(t *testing.T) {
 	if req.RequiredApprovingReviews != 2 {
 		t.Fatalf("required approvals = %d", req.RequiredApprovingReviews)
 	}
-	if !req.RequireCodeOwnerReview || !req.RequireReviewers || !req.RequireReviewThreadResolution {
+	if !req.RequireCodeOwnerReview || !req.RequireReviewers || !req.RequireReviewThreadResolution || !req.RequireExtraApproval {
 		t.Fatalf("review requirements = %+v", req)
 	}
 	if len(req.RequiredStatusChecks) != 2 || req.RequiredStatusChecks[0] != "lint" || req.RequiredStatusChecks[1] != "test" {
@@ -83,6 +83,7 @@ func TestBranchRequirementBlockers(t *testing.T) {
 		RequireCodeOwnerReview:        true,
 		RequireReviewers:              true,
 		RequireReviewThreadResolution: true,
+		RequireExtraApproval:          true,
 		RequiredStatusChecks:          []string{"lint", "test"},
 	}
 	if reason := branchRequirementBlockers(base, req); reason != "" {
@@ -103,6 +104,14 @@ func TestBranchRequirementBlockers(t *testing.T) {
 	st.ReviewDecision = "REVIEW_REQUIRED"
 	if reason := branchRequirementBlockers(&st, req); !strings.Contains(reason, "code owner") {
 		t.Fatalf("review decision reason = %q", reason)
+	}
+	st = *base
+	st.ReviewDecision = "REVIEW_REQUIRED"
+	extraReq := req
+	extraReq.RequireCodeOwnerReview = false
+	extraReq.RequireReviewers = false
+	if reason := branchRequirementBlockers(&st, extraReq); !strings.Contains(reason, "extra approval") {
+		t.Fatalf("extra approval reason = %q", reason)
 	}
 	st = *base
 	st.AllChecks = map[string][]rules.CheckState{"lint": {rules.CheckSuccess}, "test": {rules.CheckFailure}}
