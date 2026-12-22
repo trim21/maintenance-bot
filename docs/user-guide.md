@@ -103,21 +103,25 @@ App 需要订阅 `issue_comment` 事件。
 
 ## 条件语法
 
-`conditions` 是列表，列表内所有条件隐式 AND。复杂逻辑用 YAML map 表示：
+`conditions` 是列表，列表内所有条件隐式 AND。复杂逻辑用函数式字符串表示：
 
 ```yaml
 conditions:
   - base == master
-  - or:
-      - approved-count >= 1
-      - label == ci:auto-merge
-  - not:
-      and:
-        - "head =* renovate/lockfile-maintenance-*"
-        - "created-at > 24h ago"
+  - 'or(["approved-count >= 1", "label == ci:auto-merge"])'
+  - 'not(and(["head =* renovate/lockfile-maintenance-*", "created-at > 24h ago"]))'
 ```
 
-也支持字符串简写 `not conflict`。
+- 支持 `not(expr)`、`and([...])`、`or([...])`，可以任意嵌套；
+- 列表中的叶子条件可以加引号；含逗号、引号或转义字符时使用双引号字符串；
+- 仍兼容原来的 YAML map 写法（`not:` / `and:` / `or:`）以及 `not conflict` 简写。
+
+### 函数式条件
+
+- `not(expr)`：对单个条件取反，例如 `not(head =* renovate/*)`、`not(title =~ "(?i).*\\[wip\\].*")`；
+- `and([...])` / `or([...])`：对所有子条件做 AND / OR，可以嵌套，例如 `not(and(["head =* renovate/lockfile-maintenance-*", "created-at > 24h ago"]))`；
+- 子条件可以是一个表达式字符串（通常用双引号包起来），也可以是嵌套的函数调用；
+- `!~` 和 `!*` 已移除，取反统一使用 `not(...)`；`!=` 运算符保留。
 
 ### 运算符
 
@@ -125,10 +129,11 @@ conditions:
 | --- | --- |
 | `==` / `!=` | 相等 / 不等 |
 | `>` / `>=` / `<` / `<=` | 数值或时间比较 |
-| `=~` / `!~` | RE2 正则，**整串匹配**；`(?i)` 等内联 flag 可用 |
-| `=*` / `!*` | glob，整串匹配：`*` 匹配任意字符（含 `/`），`?` 匹配单字符 |
+| `=~` | RE2 正则，**整串匹配**；`(?i)` 等内联 flag 可用 |
+| `=*` | glob，整串匹配：`*` 匹配任意字符（含 `/`），`?` 匹配单字符 |
 
 - 字符串值里含空格时加引号，例如 `title =~ "(?i).*\\[wip\\].*"`；
+- 取反统一使用 `not(...)`，例如 `not(title =~ "...")`、`not(head =* renovate/*)`；不再支持 `!~` / `!*`；
 - 以 `#` 开头的字段名在 YAML 中需要加引号；
 - 正则使用 Go RE2 引擎，线性时间；`=~` 是整串匹配，做子串匹配需要自己写 `.*`；
 - glob 也是整串匹配，`head =* renovate/lockfile-maintenance-*` 会匹配整个 head 分支名。

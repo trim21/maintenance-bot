@@ -1,7 +1,6 @@
 package rules
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -81,12 +80,20 @@ func TestConditionEvaluation(t *testing.T) {
 		{name: "head glob anywhere", conditions: "- head =* *lockfile*", want: true},
 		{name: "head glob question", conditions: "- head =* renovate/lockfile-maintenance-???", want: true},
 		{name: "head glob question false", conditions: "- head =* renovate/lockfile-maintenance-????", want: false},
-		{name: "head negated glob", conditions: "- head !* renovate/*", want: false},
+		{name: "head negated glob", conditions: `- 'not(head =* renovate/*)'`, want: false},
 		{name: "head regex full match false", conditions: `- head =~ renovate/lockfile-maintenance-.*`, want: true},
 		{name: "regex is full match", conditions: "- title =~ foo", want: false},
 		{name: "regex substring", conditions: `- title =~ "(?i).*\\[wip\\].*"`, want: true},
-		{name: "regex negated", conditions: `- title !~ "(?i).*\\[wip\\].*"`, want: false},
-		{name: "title regex negated true", conditions: "- title !~ foo", want: true},
+		{name: "regex negated", conditions: `- 'not(title =~ "(?i).*\\[wip\\].*")'`, want: false},
+		{name: "title regex negated true", conditions: `- 'not(title =~ foo)'`, want: true},
+		{name: "functional and", conditions: `- 'and(["base == master", "label == ci:auto-merge"])'`, want: true},
+		{name: "functional or", conditions: `- 'or(["base == main", "label == ci:auto-merge"])'`, want: true},
+		{name: "functional not", conditions: `- 'not(conflict)'`, want: true},
+		{name: "functional not quoted leaf", conditions: `- 'not("draft")'`, want: true},
+		{name: "functional nested not and", conditions: `- 'not(and(["base == master", "label == ci:auto-merge"]))'`, want: false},
+		{name: "functional nested or with not", conditions: `- 'or([not(conflict), "base == main"])'`, want: true},
+		{name: "functional unquoted args", conditions: `- 'and(base == master, label == ci:auto-merge)'`, want: true},
+		{name: "functional quoted comma", conditions: `- 'or(["title == foo,bar", "label == ci:auto-merge"])'`, want: true},
 		{name: "label eq", conditions: "- label == ci:auto-merge", want: true},
 		{name: "label neq", conditions: "- label != ci:manual-merge", want: true},
 		{name: "label glob", conditions: "- label =* ci:*", want: true},
@@ -215,6 +222,12 @@ func TestConditionParseErrors(t *testing.T) {
 	cases := []string{
 		"- base=master",
 		"- head*=renovate/*",
+		"- head !* renovate/*",
+		"- title !~ foo",
+		"- not()",
+		"- and()",
+		"- not(conflict",
+		"- 'and([\"base == master\"]) trailing'",
 		"- -conflict",
 		"- approved-count =~ 1",
 		"- created-at > 24h",
@@ -349,11 +362,17 @@ func TestConditionStringFormatting(t *testing.T) {
 - or:
     - approved-count >= 1
     - not: draft`)
-	s := cond.String()
-	if !strings.Contains(s, "base==") && !strings.Contains(s, "base==master") {
-		// String() is only for debugging; ensure the tree stringifies without panicking.
-		if s == "" {
-			t.Fatal("empty string representation")
-		}
+	want := `and(["base == master", or(["approved-count >= 1", not("draft")])])`
+	if got := cond.String(); got != want {
+		t.Fatalf("String() = %q, want %q", got, want)
+	}
+	roundTrip := mustParseConditions(t, "- '"+cond.String()+"'")
+	if got := roundTrip.String(); got != want {
+		t.Fatalf("round-trip String() = %q, want %q", got, want)
+	}
+	lockfile := mustParseConditions(t, `- 'not(and(["head =* renovate/lockfile-maintenance-*", "created-at > 24h ago"]))'`)
+	lockfileWant := `not(and(["head =* renovate/lockfile-maintenance-*", "created-at > 24h ago"]))`
+	if got := lockfile.String(); got != lockfileWant {
+		t.Fatalf("lockfile String() = %q, want %q", got, lockfileWant)
 	}
 }

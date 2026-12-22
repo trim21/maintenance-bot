@@ -130,9 +130,10 @@ type Condition interface {
 - 运算符语义：
   - `==`/`!=`：字符串或数值相等；
   - `>`/`>=`/`<`/`<=`：数值比较或 `created-at` 的时间点比较（与 `now - duration` 比较；`created-at > 24h ago` 表示 PR 在最近 24h 内创建）；
-  - `=~`/`!~`：Go RE2 正则，编译时包成 `^(?:...)$` 实现整串匹配；
-  - `=*`/`!*`：glob 编译成锚定正则（`*`→`.*`、`?`→`.`、其余 quote）；
-  - `!~`/`!*` 在解析时转换成 `NotCondition`；
+  - `=~`：Go RE2 正则，编译时包成 `^(?:...)$` 实现整串匹配；
+  - `=*`：glob 编译成锚定正则（`*`→`.*`、`?`→`.`、其余 quote）；
+  - 取反使用函数式 `not(...)` 语法，解析成 `NotCondition`；不再支持 `!~` / `!*`，`!=` 仍保留；
+  - 函数式字符串 `not(expr)` / `and([...])` / `or([...])` 由 `parseConditionString` 解析，`Condition.String()` 输出对应的函数式字符串；
 - `PRState` 是不可变快照，求值期间不会调用 GitHub API；所有 check、review、review thread 数据在求值前一次性抓取。
 
 ### 配置解析

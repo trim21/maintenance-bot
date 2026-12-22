@@ -78,7 +78,8 @@ func TestConvertTypicalConfig(t *testing.T) {
 		"head =* renovate/lockfile-maintenance-*",
 		"review-threads-unresolved == 0",
 		"check[test-checks] == success",
-		"not:",
+		"not(and([",
+		"or([",
 		"check[lint] == failure",
 		"queue:",
 		"name: default",
@@ -93,6 +94,9 @@ func TestConvertTypicalConfig(t *testing.T) {
 	}
 	if strings.Contains(text, "#commits-behind") || strings.Contains(text, "head*=") || strings.Contains(text, "check-success") {
 		t.Fatalf("converted config still contains legacy syntax:\n%s", text)
+	}
+	if strings.Contains(text, "not:") || strings.Contains(text, "or:") || strings.Contains(text, "and:") {
+		t.Fatalf("converted config still uses nested condition maps:\n%s", text)
 	}
 }
 
