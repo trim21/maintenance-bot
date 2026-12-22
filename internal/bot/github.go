@@ -133,8 +133,18 @@ func fetchPRState(ctx context.Context, rest *github.Client, v4 *githubv4.Client,
 }
 
 func fetchCommitsBehind(ctx context.Context, rest *github.Client, owner, repo string, pr *github.PullRequest) (int, error) {
+	baseRef := pr.GetBase().GetRef()
 	baseSHA := pr.GetBase().GetSHA()
 	headSHA := pr.GetHead().GetSHA()
+	if baseRef != "" {
+		branch, _, err := rest.Repositories.GetBranch(ctx, owner, repo, baseRef, 0)
+		if err != nil {
+			return 0, fmt.Errorf("get base branch %s/%s %s: %w", owner, repo, baseRef, err)
+		}
+		if sha := branch.GetCommit().GetSHA(); sha != "" {
+			baseSHA = sha
+		}
+	}
 	if baseSHA == "" || headSHA == "" {
 		return 0, nil
 	}
