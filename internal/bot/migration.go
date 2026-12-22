@@ -63,7 +63,7 @@ func migrationStartFor(cfg Config) time.Time {
 
 func migrationWeeksFor(cfg Config) int {
 	if cfg.MigrationWeeks <= 0 {
-		return 40
+		return 30
 	}
 	return cfg.MigrationWeeks
 }
@@ -89,11 +89,25 @@ func (e *Engine) InitializeMigrationSchedules(ctx context.Context, cfg Config) e
 	}
 	for i := range repos {
 		repo := &repos[i]
-		if repo.MigrationState != "" && (repo.MigrationState != migrationStateNotCreated || repo.MigrationNextAttemptAt != 0) {
+		due := migrationDueAt(repo.FullName, cfg).Unix()
+		switch repo.MigrationState {
+		case "":
+			repo.MigrationState = migrationStateNotCreated
+			repo.MigrationNextAttemptAt = due
+			repo.MigrationError = ""
+		case migrationStateNotCreated:
+			if repo.MigrationError != "" {
+				// A failed attempt has its own retry deadline; keep it until
+				// the next attempt succeeds or becomes a permanent failure.
+				continue
+			}
+			if repo.MigrationNextAttemptAt == due {
+				continue
+			}
+			repo.MigrationNextAttemptAt = due
+		default:
 			continue
 		}
-		repo.MigrationState = migrationStateNotCreated
-		repo.MigrationNextAttemptAt = migrationDueAt(repo.FullName, cfg).Unix()
 		if err := e.store.UpdateRepoMigration(ctx, *repo); err != nil {
 			return err
 		}

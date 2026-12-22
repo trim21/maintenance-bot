@@ -153,7 +153,7 @@ type Condition interface {
 
 ## 自动迁移（`migration.go` / `store`）
 
-- `RunMigrationScheduler` 每分钟调用 `RunMigrationTick`，为首次遇到的仓库按 `sha256(owner/repo) % MIGRATION_WEEKS` 写入确定性的周日迁移时间（`MIGRATION_START` 起，默认 `2026-12-20`、40 周，UTC 小时槽位分散）。
+- `RunMigrationScheduler` 每分钟调用 `RunMigrationTick`，按 `sha256(owner/repo) % MIGRATION_WEEKS` 计算确定性的周日迁移时间（`MIGRATION_START` 起，默认 `2026-12-20`、30 周，UTC 小时槽位分散），并在配置变化时为未处理仓库重算到期时间。
 - 到期仓库在仓库锁内通过 App installation token 创建迁移分支、转换/校验配置、删除旧 `.github/mergify.yml` 并创建 PR；分支优先 `ci/maintenance-bot-migrate-config`，冲突时回退 `maintenance-bot/migrate-config`。
 - 状态保存在 `repos.migration_*`：`not_created` / `creating` / `open` / `merged` / `closed` / `failed` / `skipped`；`open` 定期刷新，`merged`/`closed`/`failed`/`skipped` 为终态，用户关闭的 PR 不会自动重建，配置转换等永久错误进入 `failed`，权限/临时 GitHub 错误回到 `not_created` 并按 1 小时重试。
 - 旧数据库在 `Open` 时通过 `ensureRepoMigrationColumns` 幂等补齐缺失列（SQLite/PostgreSQL 均适用）。

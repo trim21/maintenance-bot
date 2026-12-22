@@ -40,14 +40,65 @@ func testMigrationConfig() Config {
 	return Config{
 		AutoMigrate:    true,
 		MigrationStart: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC),
-		MigrationWeeks: 40,
+		MigrationWeeks: 30,
+	}
+}
+
+func TestInitializeMigrationSchedulesReschedulesPendingRepos(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cfg := testMigrationConfig()
+	makeRepo := func(name, state string, next int64, errText string) {
+		t.Helper()
+		repo := store.Repo{FullName: "o/" + name, Owner: "o", Name: name, InstallationID: 1, DefaultBranch: "master"}
+		if err := st.UpsertRepo(ctx, repo); err != nil {
+			t.Fatal(err)
+		}
+		repo.MigrationState = state
+		repo.MigrationNextAttemptAt = next
+		repo.MigrationError = errText
+		if err := st.UpdateRepoMigration(ctx, repo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeRepo("pending", migrationStateNotCreated, 999, "")
+	makeRepo("retry", migrationStateNotCreated, 555, "temporary error")
+	makeRepo("open", migrationStateOpen, 999, "")
+	engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
+	if err := engine.InitializeMigrationSchedules(ctx, cfg); err != nil {
+		t.Fatalf("InitializeMigrationSchedules: %v", err)
+	}
+	pending, err := st.GetRepo(ctx, "o/pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := migrationDueAt("o/pending", cfg).Unix(); pending.MigrationNextAttemptAt != want {
+		t.Fatalf("pending next attempt = %d, want %d", pending.MigrationNextAttemptAt, want)
+	}
+	retry, err := st.GetRepo(ctx, "o/retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry.MigrationNextAttemptAt != 555 || retry.MigrationError != "temporary error" {
+		t.Fatalf("retry state changed: %+v", retry)
+	}
+	open, err := st.GetRepo(ctx, "o/open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if open.MigrationNextAttemptAt != 999 || open.MigrationState != migrationStateOpen {
+		t.Fatalf("open state changed: %+v", open)
 	}
 }
 
 func TestMigrationScheduleWindowAndDeterminism(t *testing.T) {
 	cfg := testMigrationConfig()
 	start := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	end := start.AddDate(0, 0, 40*7)
+	end := start.AddDate(0, 0, 30*7)
 	for _, name := range []string{"o/a", "o/b", "trim21/demo", "BGmi/example"} {
 		due := migrationDueAt(name, cfg)
 		if due.Before(start) || !due.Before(end) {
