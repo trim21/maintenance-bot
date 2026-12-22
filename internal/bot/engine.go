@@ -188,9 +188,11 @@ func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *stor
 		}
 	}
 
-	e.cfgMu.Lock()
-	e.cfgCache[repo.FullName] = cachedConfig{sha: sha, path: e.configPath, cfg: cfg, err: err}
-	e.cfgMu.Unlock()
+	if err == nil || errors.Is(err, ErrConfigNotFound) {
+		e.cfgMu.Lock()
+		e.cfgCache[repo.FullName] = cachedConfig{sha: sha, path: e.configPath, cfg: cfg, err: err}
+		e.cfgMu.Unlock()
+	}
 	return cfg, err
 }
 
@@ -489,6 +491,9 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 
 	if queueAction != nil {
 		if blockedReason != "" {
+			if err := e.store.ClearQueueBlock(ctx, repo.FullName, number); err != nil {
+				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("clear queue block failed")
+			}
 			removed, err := e.removeFromQueues(ctx, repo, cp, cfg, state, number, blockedReason)
 			if err != nil {
 				return err
@@ -566,6 +571,9 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 			} else if err := mergePR(ctx, cp.rest, owner, name, number, method, headSHA); err != nil {
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("direct merge failed")
 				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Merge failed", err.Error(), "neutral")
+				if isTransientGitHubError(err) {
+					return fmt.Errorf("direct merge %s/%s#%d: %w", owner, name, number, err)
+				}
 			} else {
 				log.Info().
 					Str("repo", repo.FullName).
@@ -582,6 +590,11 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 			}
 		}
 	} else if headSHA != "" {
+		if e.store != nil {
+			if err := e.store.ClearQueueBlock(ctx, repo.FullName, number); err != nil {
+				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("clear queue block failed")
+			}
+		}
 		e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Not queued", "No matching rule with a queue action or direct merge action.", "neutral")
 	}
 
@@ -643,12 +656,16 @@ func (e *Engine) processQueues(ctx context.Context, repo *store.Repo, cp *client
 	if err != nil {
 		return err
 	}
+	var firstErr error
 	for _, queueName := range names {
 		if err := e.processQueue(ctx, repo, cp, cfg, queueName); err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Str("queue", queueName).Msg("process queue failed")
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
-	return nil
+	return firstErr
 }
 
 func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, queueName string) error {
@@ -686,7 +703,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 		}
 
 		if state.Draft {
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Pull request is a draft."); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Pull request is a draft.", true); err != nil {
 				return err
 			}
 			continue
@@ -697,7 +714,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			log.Warn().Err(checkErr).Str("repo", repo.FullName).Int("pr", prNumber).Msg("check PR config failed")
 		}
 		if configStatus == configCheckInvalid {
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Configuration check failed."); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Configuration check failed.", true); err != nil {
 				return err
 			}
 			continue
@@ -708,7 +725,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			log.Warn().Err(reqErr).Str("repo", repo.FullName).Str("branch", state.BaseBranch).Msg("read branch requirements failed")
 		}
 		if reason := branchRequirementBlockers(state, requirements); reason != "" {
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, reason); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, reason, true); err != nil {
 				return err
 			}
 			continue
@@ -731,7 +748,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 		}
 
 		if state.Conflict {
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Pull request has conflicts."); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Pull request has conflicts.", false); err != nil {
 				return err
 			}
 			continue
@@ -739,7 +756,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 
 		if matchedRule == nil {
 			if fallbackRule == nil {
-				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "No rule for this queue matches anymore."); err != nil {
+				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "No rule for this queue matches anymore.", false); err != nil {
 					return err
 				}
 				continue
@@ -760,7 +777,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			}
 			if len(failedChecks) > 0 {
 				reason := fmt.Sprintf("Checks failed: %s.", strings.Join(failedChecks, ", "))
-				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, reason); err != nil {
+				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, reason, true); err != nil {
 					return err
 				}
 				continue
@@ -769,7 +786,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 				e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Waiting for checks", fmt.Sprintf("Waiting for checks: %s.", strings.Join(waitingChecks, ", ")), "neutral")
 				return nil
 			}
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Queue conditions are not satisfied."); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Queue conditions are not satisfied.", false); err != nil {
 				return err
 			}
 			continue
@@ -778,7 +795,11 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 		if state.CommitsBehind > 0 {
 			if err := updatePRBranch(ctx, cp.rest, owner, name, prNumber, state.HeadSHA); err != nil {
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("update pull request branch failed")
-				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, fmt.Sprintf("Failed to update branch: %v", err)); err != nil {
+				if isTransientGitHubError(err) {
+					e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Updating branch", fmt.Sprintf("Failed to update branch, will retry: %v", err), "neutral")
+					return fmt.Errorf("update branch %s/%s#%d: %w", repo.Owner, repo.Name, prNumber, err)
+				}
+				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, fmt.Sprintf("Failed to update branch: %v", err), false); err != nil {
 					return err
 				}
 				continue
@@ -795,14 +816,18 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 		method, methodErr := resolveMergeMethod(qrule.MergeMethod, requirements)
 		if methodErr != nil {
 			log.Warn().Err(methodErr).Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("cannot resolve merge method")
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, methodErr.Error()); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, methodErr.Error(), true); err != nil {
 				return err
 			}
 			continue
 		}
 		if err := mergePR(ctx, cp.rest, owner, name, prNumber, method, state.HeadSHA); err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("queue merge failed")
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, fmt.Sprintf("Merge failed: %v", err)); err != nil {
+			if isTransientGitHubError(err) {
+				e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Merge retry pending", fmt.Sprintf("Merge API error, will retry: %v", err), "neutral")
+				return fmt.Errorf("merge %s/%s#%d: %w", repo.Owner, repo.Name, prNumber, err)
+			}
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, fmt.Sprintf("Merge failed: %v", err), true); err != nil {
 				return err
 			}
 			continue
@@ -826,12 +851,14 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 	return nil
 }
 
-func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, queueName string, state *rules.PRState, prNumber int, reason string) error {
+func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, queueName string, state *rules.PRState, prNumber int, reason string, recordBlock bool) error {
 	if err := e.store.Dequeue(ctx, repo.FullName, queueName, prNumber); err != nil {
 		return err
 	}
-	if err := e.store.SetQueueBlock(ctx, repo.FullName, prNumber, state.HeadSHA, reason); err != nil {
-		log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("save queue block failed")
+	if recordBlock {
+		if err := e.store.SetQueueBlock(ctx, repo.FullName, prNumber, state.HeadSHA, reason); err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("save queue block failed")
+		}
 	}
 	if cfg.MergeQueue.QueuedLabel != "" && state.Labels[cfg.MergeQueue.QueuedLabel] {
 		if err := removeLabels(ctx, cp.rest, repo.Owner, repo.Name, prNumber, []string{cfg.MergeQueue.QueuedLabel}, state.Labels); err != nil {
@@ -863,6 +890,10 @@ func buildScanOrder(numbers []int, focusPR int) []int {
 }
 
 func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, focusPR, newCommitPR int) error {
+	return e.RescanAt(ctx, repo, focusPR, newCommitPR, time.Now())
+}
+
+func (e *Engine) RescanAt(ctx context.Context, repo *store.Repo, focusPR, newCommitPR int, discoveredAt time.Time) error {
 	if e.store != nil {
 		if err := e.store.TouchRepo(ctx, repo.FullName); err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Msg("touch repo activity failed")
@@ -872,7 +903,11 @@ func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, focusPR, newCommi
 	if err != nil {
 		return err
 	}
-	batchTime := time.Now()
+	batchTime := discoveredAt
+	if batchTime.IsZero() {
+		batchTime = time.Now()
+	}
+	var firstErr error
 	if focusPR > 0 {
 		if e.store != nil {
 			if err := e.store.ClearQueueBlock(ctx, repo.FullName, focusPR); err != nil {
@@ -881,6 +916,7 @@ func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, focusPR, newCommi
 		}
 		if err := e.processPR(ctx, repo, focusPR, focusPR == newCommitPR, false, batchTime); err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", focusPR).Msg("rescan pull request failed")
+			firstErr = err
 		}
 	} else {
 		numbers, err := listOpenPRNumbers(ctx, cp.rest, repo.Owner, repo.Name)
@@ -891,6 +927,9 @@ func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, focusPR, newCommi
 			enqueueAt := batchTime.Add(time.Duration(i))
 			if err := e.processPR(ctx, repo, number, number == newCommitPR, false, enqueueAt); err != nil {
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("rescan pull request failed")
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
 	}
@@ -904,10 +943,16 @@ func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, focusPR, newCommi
 	defer unlock()
 	cfg, err := e.loadConfig(ctx, cp.rest, repo)
 	if errors.Is(err, ErrConfigNotFound) {
-		return nil
+		return firstErr
 	}
 	if err != nil {
+		if firstErr != nil {
+			return firstErr
+		}
 		return err
 	}
-	return e.processQueues(ctx, repo, cp, cfg)
+	if err := e.processQueues(ctx, repo, cp, cfg); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }

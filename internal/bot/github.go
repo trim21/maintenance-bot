@@ -25,6 +25,18 @@ func isNotFound(err error) bool {
 	return false
 }
 
+func isTransientGitHubError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ghErr *github.ErrorResponse
+	if errors.As(err, &ghErr) && ghErr.Response != nil {
+		code := ghErr.Response.StatusCode
+		return code >= 500 || code == http.StatusTooManyRequests || code == http.StatusRequestTimeout
+	}
+	return true
+}
+
 func fetchConfigContent(ctx context.Context, rest *github.Client, owner, repo, ref, path string) (string, error) {
 	file, _, _, err := rest.Repositories.GetContents(ctx, owner, repo, path, &github.RepositoryContentGetOptions{Ref: ref})
 	if err != nil {

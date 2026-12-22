@@ -78,15 +78,21 @@ func newTestServer(t *testing.T) (*Server, chan Job) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	jobs := make(chan Job, 32)
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		cfg:    Config{WebhookSecret: "secret"},
 		store:  st,
 		engine: &Engine{},
+		ctx:    ctx,
+		cancel: cancel,
 		secret: []byte("secret"),
+		wake:   make(chan struct{}, 1),
 	}
-	s.dispatcher = NewDispatcher(context.Background(), 1, func(_ context.Context, job Job) {
+	s.jobHandler = func(_ context.Context, job Job) error {
 		jobs <- job
-	})
+		return nil
+	}
+	s.startWorkers(1)
 	t.Cleanup(s.Stop)
 	return s, jobs
 }

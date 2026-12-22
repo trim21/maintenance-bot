@@ -29,6 +29,8 @@ type Job struct {
 	DequeuePR            int
 	RequeuePR            int
 	RefreshDefaultBranch bool
+	InvalidateConfig     bool
+	DiscoveredAt         int64
 	InstallationID       int64
 	SyncInstallationID   int64
 	RemoveInstallationID int64
@@ -134,9 +136,12 @@ type Server struct {
 	cfg        Config
 	store      *store.Store
 	engine     *Engine
-	dispatcher *Dispatcher
+	ctx        context.Context
 	cancel     context.CancelFunc
 	secret     []byte
+	wake       chan struct{}
+	workerWG   sync.WaitGroup
+	jobHandler func(context.Context, Job) error
 }
 
 func NewServer(cfg Config, st *store.Store, engine *Engine) *Server {
@@ -145,10 +150,13 @@ func NewServer(cfg Config, st *store.Store, engine *Engine) *Server {
 		cfg:    cfg,
 		store:  st,
 		engine: engine,
+		ctx:    ctx,
 		cancel: cancel,
 		secret: []byte(cfg.WebhookSecret),
+		wake:   make(chan struct{}, 1),
 	}
-	s.dispatcher = NewDispatcher(ctx, cfg.Concurrency, s.handleJob)
+	s.jobHandler = s.handleJob
+	s.startWorkers(cfg.Concurrency)
 	return s
 }
 
@@ -226,10 +234,10 @@ func (s *Server) Stop() {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	s.dispatcher.Stop()
+	s.workerWG.Wait()
 }
 
-func (s *Server) handleJob(ctx context.Context, job Job) {
+func (s *Server) handleJob(ctx context.Context, job Job) error {
 	var err error
 	switch {
 	case job.SyncInstallationID > 0:
@@ -237,7 +245,9 @@ func (s *Server) handleJob(ctx context.Context, job Job) {
 		repos, err = s.engine.SyncInstallation(ctx, job.SyncInstallationID)
 		if err == nil {
 			for _, repo := range repos {
-				s.enqueueRescan(repo, 0, 0)
+				if enqueueErr := s.enqueueRepoJob(ctx, repo, 0, 0, false); enqueueErr != nil {
+					log.Warn().Err(enqueueErr).Str("repo", repo.FullName).Msg("enqueue installation rescan failed")
+				}
 			}
 		}
 	case job.RemoveInstallationID > 0:
@@ -249,12 +259,19 @@ func (s *Server) handleJob(ctx context.Context, job Job) {
 	case job.RequeuePR > 0:
 		err = s.engine.RequeuePR(ctx, &job.Repo, job.RequeuePR)
 	default:
+		if job.InvalidateConfig && s.engine != nil {
+			s.engine.InvalidateConfig(job.Repo.FullName)
+		}
 		if job.RefreshDefaultBranch {
 			if refreshErr := s.engine.RefreshDefaultBranch(ctx, &job.Repo); refreshErr != nil {
 				log.Warn().Err(refreshErr).Str("repo", job.Repo.FullName).Msg("refresh default branch failed")
 			}
 		}
-		err = s.engine.Rescan(ctx, &job.Repo, job.FocusPR, job.NewCommitPR)
+		discoveredAt := time.Now()
+		if job.DiscoveredAt > 0 {
+			discoveredAt = time.Unix(0, job.DiscoveredAt)
+		}
+		err = s.engine.RescanAt(ctx, &job.Repo, job.FocusPR, job.NewCommitPR, discoveredAt)
 	}
 	if err != nil {
 		log.Warn().Err(err).
@@ -266,6 +283,7 @@ func (s *Server) handleJob(ctx context.Context, job Job) {
 			Int64("installation_id", job.InstallationID).
 			Msg("job failed")
 	}
+	return err
 }
 
 type webhookEnvelope struct {
@@ -352,21 +370,14 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	isNew, err := s.store.MarkDelivery(r.Context(), deliveryID)
-	if err != nil {
-		log.Warn().Err(err).Str("delivery", deliveryID).Msg("delivery dedup failed")
-	}
-	if !isNew {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
 	if eventType == "installation" || eventType == "installation_repositories" {
 		if env.Installation == nil || env.Installation.ID == 0 {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		s.handleInstallationEvents(eventType, env)
-		w.WriteHeader(http.StatusOK)
+		jobs := installationEventJobs(eventType, env)
+		s.submitWebhookJobs(w, r, deliveryID, nil, jobs)
+
 		return
 	}
 	if env.Repository == nil || env.Installation == nil {
@@ -408,32 +419,30 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			repo.Owner, repo.Name = parts[0], parts[1]
 		}
 	}
-	if err := s.store.UpsertRepo(r.Context(), repo); err != nil {
-		log.Warn().Err(err).Str("repo", fullName).Msg("upsert repo failed")
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
 
 	// PR-scoped events only re-evaluate the affected PR; repository-wide
 	// events (push, status, scheduled idle scans) scan all open PRs in
 	// ascending PR number order.
-	focusPR := 0
-	newCommitPR := 0
+	job := Job{
+		Key:          repo.FullName + "#rescan",
+		Repo:         repo,
+		DiscoveredAt: time.Now().UnixNano(),
+	}
 	switch eventType {
 	case "pull_request":
-		focusPR = env.Number
-		if focusPR == 0 && env.PullRequest != nil {
-			focusPR = env.PullRequest.Number
+		job.FocusPR = env.Number
+		if job.FocusPR == 0 && env.PullRequest != nil {
+			job.FocusPR = env.PullRequest.Number
 		}
 		if env.Action == "synchronize" {
-			newCommitPR = focusPR
+			job.NewCommitPR = job.FocusPR
 		}
 	case "pull_request_review":
 		if env.PullRequest != nil {
-			focusPR = env.PullRequest.Number
+			job.FocusPR = env.PullRequest.Number
 		}
-		if focusPR == 0 {
-			focusPR = env.Number
+		if job.FocusPR == 0 {
+			job.FocusPR = env.Number
 		}
 	case "check_run":
 		if env.Action != "completed" {
@@ -441,49 +450,84 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if env.CheckRun != nil && len(env.CheckRun.PullRequests) > 0 {
-			focusPR = env.CheckRun.PullRequests[0].Number
+			job.FocusPR = env.CheckRun.PullRequests[0].Number
 		}
 	case "push":
 		if env.Ref != "refs/heads/"+defaultBranch {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		s.engine.InvalidateConfig(repo.FullName)
+		job.InvalidateConfig = true
 	case "issue_comment":
-		s.handleIssueComment(env, repo)
+		commandJob, ok := issueCommentJob(env, repo, s.appSlug())
+		if !ok {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		job = commandJob
+	}
+	s.submitWebhookJobs(w, r, deliveryID, &repo, []Job{job})
+}
+
+func (s *Server) submitWebhookJobs(w http.ResponseWriter, r *http.Request, deliveryID string, repo *store.Repo, jobs []Job) {
+	if len(jobs) == 0 {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if s.engine != nil {
-		s.enqueueRescan(repo, focusPR, newCommitPR)
+	inputs := make([]store.JobInput, 0, len(jobs))
+	for _, job := range jobs {
+		payload, err := json.Marshal(job)
+		if err != nil {
+			log.Warn().Err(err).Msg("marshal webhook job failed")
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		inputs = append(inputs, store.JobInput{
+			Kind:        "webhook",
+			Payload:     string(payload),
+			AvailableAt: time.Now(),
+		})
+	}
+	inserted, err := s.store.AcceptWebhook(r.Context(), deliveryID, repo, inputs)
+	if err != nil {
+		log.Warn().Err(err).Str("delivery", deliveryID).Msg("accept webhook failed")
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if inserted {
+		s.signalWake()
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) handleInstallationEvents(eventType string, env webhookEnvelope) {
+func installationEventJobs(eventType string, env webhookEnvelope) []Job {
 	installationID := env.Installation.ID
+	var jobs []Job
 	switch eventType {
 	case "installation":
 		switch env.Action {
 		case "created", "unsuspend", "new_permissions_accepted":
-			s.dispatcher.Enqueue(Job{
+			jobs = append(jobs, Job{
 				Key:                fmt.Sprintf("installation:%d:sync", installationID),
 				InstallationID:     installationID,
 				SyncInstallationID: installationID,
+				DiscoveredAt:       time.Now().UnixNano(),
 			})
 		case "deleted":
-			s.dispatcher.Enqueue(Job{
+			jobs = append(jobs, Job{
 				Key:                  fmt.Sprintf("installation:%d:remove", installationID),
 				InstallationID:       installationID,
 				RemoveInstallationID: installationID,
+				DiscoveredAt:         time.Now().UnixNano(),
 			})
 		}
 	case "installation_repositories":
 		if len(env.RepositoriesAdded) > 0 {
-			s.dispatcher.Enqueue(Job{
+			jobs = append(jobs, Job{
 				Key:                fmt.Sprintf("installation:%d:sync", installationID),
 				InstallationID:     installationID,
 				SyncInstallationID: installationID,
+				DiscoveredAt:       time.Now().UnixNano(),
 			})
 		}
 		if len(env.RepositoriesRemoved) > 0 {
@@ -494,22 +538,25 @@ func (s *Server) handleInstallationEvents(eventType string, env webhookEnvelope)
 				}
 			}
 			if len(names) > 0 {
-				s.dispatcher.Enqueue(Job{
+				jobs = append(jobs, Job{
 					Key:            fmt.Sprintf("repos:remove:%s", strings.Join(names, ",")),
 					InstallationID: installationID,
 					RemoveRepos:    names,
+					DiscoveredAt:   time.Now().UnixNano(),
 				})
 			}
 		}
 	}
+	return jobs
 }
 
-func (s *Server) handleIssueComment(env webhookEnvelope, repo store.Repo) {
+func issueCommentJob(env webhookEnvelope, repo store.Repo, appSlug string) (Job, bool) {
+	discoveredAt := time.Now().UnixNano()
 	if env.Issue == nil || env.Issue.PullRequest == nil || env.Issue.Number <= 0 || env.Comment == nil {
-		return
+		return Job{}, false
 	}
 	if env.Comment.User != nil && strings.EqualFold(env.Comment.User.Type, "Bot") {
-		return
+		return Job{}, false
 	}
 	association := env.Comment.AuthorAssociation
 	if association == "" {
@@ -518,27 +565,36 @@ func (s *Server) handleIssueComment(env webhookEnvelope, repo store.Repo) {
 	switch strings.ToUpper(association) {
 	case "OWNER", "MEMBER", "COLLABORATOR":
 	default:
-		return
+		return Job{}, false
 	}
-	command := parseBotCommand(env.Comment.Body, s.appSlug())
-	if command == "" || s.engine == nil {
-		return
+	command := parseBotCommand(env.Comment.Body, appSlug)
+	if command == "" {
+		return Job{}, false
 	}
 	switch command {
 	case "refresh":
-		s.enqueueRescan(repo, env.Issue.Number, 0)
+		return Job{
+			Key:          repo.FullName + "#rescan",
+			Repo:         repo,
+			FocusPR:      env.Issue.Number,
+			DiscoveredAt: discoveredAt,
+		}, true
 	case "dequeue":
-		s.dispatcher.Enqueue(Job{
-			Key:       fmt.Sprintf("%s#dequeue:%d", repo.FullName, env.Issue.Number),
-			Repo:      repo,
-			DequeuePR: env.Issue.Number,
-		})
+		return Job{
+			Key:          fmt.Sprintf("%s#dequeue:%d", repo.FullName, env.Issue.Number),
+			Repo:         repo,
+			DequeuePR:    env.Issue.Number,
+			DiscoveredAt: discoveredAt,
+		}, true
 	case "requeue":
-		s.dispatcher.Enqueue(Job{
-			Key:       fmt.Sprintf("%s#requeue:%d", repo.FullName, env.Issue.Number),
-			Repo:      repo,
-			RequeuePR: env.Issue.Number,
-		})
+		return Job{
+			Key:          fmt.Sprintf("%s#requeue:%d", repo.FullName, env.Issue.Number),
+			Repo:         repo,
+			RequeuePR:    env.Issue.Number,
+			DiscoveredAt: discoveredAt,
+		}, true
+	default:
+		return Job{}, false
 	}
 }
 
@@ -572,15 +628,6 @@ func isRelevantEvent(eventType string) bool {
 	}
 }
 
-func (s *Server) enqueueRescan(repo store.Repo, focusPR, newCommitPR int) {
-	s.dispatcher.Enqueue(Job{
-		Key:         fmt.Sprintf("%s#rescan", repo.FullName),
-		Repo:        repo,
-		FocusPR:     focusPR,
-		NewCommitPR: newCommitPR,
-	})
-}
-
 func (s *Server) RunScanner(ctx context.Context) {
 	if s.cfg.ScanInterval <= 0 {
 		return
@@ -603,11 +650,9 @@ func (s *Server) RunScanner(ctx context.Context) {
 				continue
 			}
 			for _, repo := range repos {
-				s.dispatcher.Enqueue(Job{
-					Key:                  fmt.Sprintf("%s#rescan", repo.FullName),
-					Repo:                 repo,
-					RefreshDefaultBranch: true,
-				})
+				if err := s.enqueueRepoJob(ctx, repo, 0, 0, true); err != nil {
+					log.Warn().Err(err).Str("repo", repo.FullName).Msg("enqueue idle rescan failed")
+				}
 			}
 			_ = s.store.CleanupDeliveries(ctx, 24*time.Hour)
 			_ = s.store.CleanupCheckRuns(ctx, 7*24*time.Hour)
