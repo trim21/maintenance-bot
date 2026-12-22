@@ -123,7 +123,7 @@ func (c *comparisonCondition) Evaluate(st *PRState) bool {
 		if now.IsZero() {
 			now = time.Now()
 		}
-		return compareDuration(now.Sub(st.CreatedAt), c.op, c.duration)
+		return compareTime(st.CreatedAt, c.op, now.Add(-c.duration))
 	case "label":
 		has := st.Labels[c.labelName]
 		switch c.op {
@@ -176,20 +176,20 @@ func compareInt(actual int64, op string, want int64) bool {
 	return false
 }
 
-func compareDuration(age time.Duration, op string, want time.Duration) bool {
+func compareTime(t time.Time, op string, threshold time.Time) bool {
 	switch op {
 	case "==":
-		return age == want
+		return t.Equal(threshold)
 	case "!=":
-		return age != want
+		return !t.Equal(threshold)
 	case ">":
-		return age > want
+		return t.After(threshold)
 	case ">=":
-		return age >= want
+		return t.After(threshold) || t.Equal(threshold)
 	case "<":
-		return age < want
+		return t.Before(threshold)
 	case "<=":
-		return age <= want
+		return t.Before(threshold) || t.Equal(threshold)
 	}
 	return false
 }

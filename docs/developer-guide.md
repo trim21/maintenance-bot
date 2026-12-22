@@ -129,7 +129,7 @@ type Condition interface {
 - YAML 解析流程：`ParseConditionList` 把列表作为隐式 AND；map 的 `and`/`or`/`not` 递归构造成组合节点；字符串条件由 `parseConditionString` 解析成叶子节点。
 - 运算符语义：
   - `==`/`!=`：字符串或数值相等；
-  - `>`/`>=`/`<`/`<=`：数值或 `created-at` 的年龄比较（`created-at > 24h ago` 表示年龄大于 24h）；
+  - `>`/`>=`/`<`/`<=`：数值比较或 `created-at` 的时间点比较（与 `now - duration` 比较；`created-at > 24h ago` 表示 PR 在最近 24h 内创建）；
   - `=~`/`!~`：Go RE2 正则，编译时包成 `^(?:...)$` 实现整串匹配；
   - `=*`/`!*`：glob 编译成锚定正则（`*`→`.*`、`?`→`.`、其余 quote）；
   - `!~`/`!*` 在解析时转换成 `NotCondition`；
