@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | GitHub App name | `maintenance-bot`（任意） | 页面会根据名称生成 slug；如果名称不同，记得把环境变量 `GITHUB_APP_SLUG` 改成实际 slug |
 | Homepage URL | `https://<host>/` | 服务的首页，显示安装按钮 |
-| Identifying and authorizing users -> Redirect URI | 留空 | 本项目不使用 GitHub OAuth 用户授权，不需要回调地址。如果页面强制要求填写，可填 `https://<host>/setup`；**不要**勾选 `Request user authorization (OAuth) during installation`，也不要启用 `Enable Device Flow` |
+| Identifying and authorizing users -> Redirect URI | `https://<host>/setup` |  GitHub 创建页面要求至少填写一个 Redirect URI（留空会报 `at least one callback URL is required`）。本项目不使用 GitHub OAuth 用户授权，这个地址不会参与授权流程，填 `/setup` 即可；如果希望回调落到首页，也可以填 `https://<host>/`。**不要**勾选 `Request user authorization (OAuth) during installation`，也不要启用 `Enable Device Flow` |
 | Allow wildcard matching | 不勾选 | 不使用 OAuth Redirect URI 通配 |
 | Expire user authorization tokens | 不勾选 | 不使用用户授权 token |
 | Post installation -> Setup URL | `https://<host>/setup` | 安装完成后展示安装结果和下一步提示 |
@@ -43,16 +43,16 @@
 
 ### Webhook 与事件
 
-在创建页面的 `Subscribe to events` 中至少勾选：
+在创建页面的 `Subscribe to events` 中至少勾选下面这些事件（括号内是 webhook payload 的 `X-GitHub-Event` 名称）：
 
-- `pull_request`
-- `pull_request_review`
-- `check_run`
-- `status`
-- `push`
-- `issue_comment`（用于 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue` 手动命令）
-- `installation`（安装创建/删除时同步或清理仓库）
-- `installation_repositories`（给已有安装添加/移除仓库时同步或清理仓库）
+- `Pull request`（`pull_request`）
+- `Pull request review`（`pull_request_review`）
+- `Check run`（`check_run`；如果列表里没有这一项，先确认 Repository permissions -> `Checks` 已设置为 `Read and write`）
+- `Status`（`status`）
+- `Push`（`push`）
+- `Issue comment`（`issue_comment`，用于 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue` 手动命令）
+
+`installation` 和 `installation_repositories` 是 GitHub App 安装生命周期事件；如果事件列表中没有提供对应勾选项，GitHub 仍会向 App 投递安装相关事件，无需额外订阅（如果页面提供选项则一并勾选）。
 
 事件由 GitHub 自动推送到 App 的 webhook URL，不需要为每个仓库单独创建 webhook。安装创建或新增仓库时，Bot 会通过 installation API 拉取仓库列表写入 `repos` 表并触发 rescan；卸载或移除仓库时清理对应 `repos`、队列、配置缓存和 check run 记录。即使没有收到安装事件，仓库第一次发生其他订阅事件时也会被写入 `repos` 表。
 

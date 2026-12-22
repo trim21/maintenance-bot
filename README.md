@@ -14,7 +14,7 @@
 
 ## 快速开始
 
-1. 注册 GitHub App：Homepage URL 填 `https://<host>/`，`Redirect URI` 留空（不使用 OAuth 用户授权），Setup URL 填 `https://<host>/setup` 并勾选 Redirect on update，Webhook URL 填 `https://<host>/webhook`、Secret 与 `GITHUB_WEBHOOK_SECRET` 一致；按部署文档授予权限并订阅所需事件（含 `issue_comment`、`installation`、`installation_repositories`）。
+1. 注册 GitHub App：Homepage URL 填 `https://<host>/`，`Redirect URI` 必填 `https://<host>/setup`（不勾选 OAuth 用户授权），Setup URL 填 `https://<host>/setup` 并勾选 Redirect on update，Webhook URL 填 `https://<host>/webhook`、Secret 与 `GITHUB_WEBHOOK_SECRET` 一致；按部署文档授予权限并订阅所需事件。
 2. 部署服务，配置 `GITHUB_APP_ID`、`GITHUB_APP_PRIVATE_KEY`、`GITHUB_WEBHOOK_SECRET`（详见部署文档）。
 3. 用户访问首页 `/` 或直接打开 `https://github.com/apps/<GITHUB_APP_SLUG>/installations/new` 在 GitHub 上安装 App。
 4. 在目标仓库添加 `.github/maintenance-bot.yml`，规则写法见用户文档。PR 上会显示 `Summary`、`Configuration`（配置变更时）和 `Merge Queue` check run；维护者可在 PR 评论中发送 `@maintenance-bot refresh` 或 `@maintenance-bot dequeue`。
