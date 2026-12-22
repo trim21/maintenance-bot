@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -291,6 +292,16 @@ func convertConditionString(raw string) (any, error) {
 	if value == "" {
 		return nil, fmt.Errorf("condition %q has empty value", raw)
 	}
+	if state, ok := legacyCheckState(field); ok {
+		switch op {
+		case "=":
+			return fmt.Sprintf("check[%s] == %s", formatCheckName(value), state), nil
+		case "!=":
+			return fmt.Sprintf("check[%s] != %s", formatCheckName(value), state), nil
+		default:
+			return nil, fmt.Errorf("condition %q: unsupported check operator %q", raw, op)
+		}
+	}
 	newField, err := mapField(field)
 	if err != nil {
 		return nil, err
@@ -322,12 +333,37 @@ func mapField(field string) (string, error) {
 		return "changes-requested-by", nil
 	case "#review-threads-unresolved", "review-threads-unresolved":
 		return "review-threads-unresolved", nil
-	case "base", "head", "author", "title", "label", "created-at",
-		"check-success", "check-failure", "check-neutral", "check-skipped", "check-pending":
+	case "base", "head", "author", "title", "label", "created-at":
 		return field, nil
 	default:
 		return "", fmt.Errorf("unsupported legacy field %q", field)
 	}
+}
+
+func legacyCheckState(field string) (string, bool) {
+	switch field {
+	case "check-success":
+		return "success", true
+	case "check-failure":
+		return "failure", true
+	case "check-neutral":
+		return "neutral", true
+	case "check-skipped":
+		return "skipped", true
+	case "check-pending":
+		return "pending", true
+	default:
+		return "", false
+	}
+}
+
+var simpleCheckNameRegexp = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func formatCheckName(name string) string {
+	if simpleCheckNameRegexp.MatchString(name) {
+		return name
+	}
+	return strconv.Quote(name)
 }
 
 func legacyRegexToFullMatch(value string) string {

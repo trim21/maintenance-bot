@@ -44,7 +44,7 @@ pull_request_rules:
           and:
             - "head =* renovate/lockfile-maintenance-*"
             - "created-at > 24h ago"
-      - check-success == ci-checks
+      - check[ci-checks] == success
     actions:
       queue:
         name: default
@@ -147,15 +147,16 @@ conditions:
 | `changes-requested-count` | 当前 request changes review 的用户数 |
 | `review-threads-unresolved` | 未解决的 review thread 数（通过 GraphQL 查询） |
 | `created-at` | 相对创建时间，如 `created-at > 24h ago` 表示 PR 年龄超过 24 小时；支持 `d`/`h`/`m`/`s` 和 `HH:MM[:SS]` |
-| `check-success` / `check-failure` / `check-neutral` / `check-skipped` / `check-pending` | 指定 check run 或 commit status 的最新状态 |
+| `check[<name>]` | 指定 check run 或 commit status 的状态，如 `check[ci-checks] == success`；支持 `==` / `!=`，状态值见下文 |
 
 #### check 状态说明
 
-- 同名 check run / commit status 的全部结果都会保留；`check-success == xxx` 的含义是“同名 check 中有任意一个成功即满足”，与 Mergify 行为一致；
-- `check-failure` / `check-neutral` / `check-skipped` / `check-pending` 同理，检查同名结果中是否存在对应状态；
+- 语法为 `check[<name>] == <state>` 或 `check[<name>] != <state>`；check 名称带空格或特殊字符时加引号，例如 `check["build (linux)"] == success`；
+- 状态支持 `success`、`failure`、`neutral`、`skipped`、`pending`、`missing`；
+- 同名 check run / commit status 的全部结果都会保留；`==` 的含义是“同名结果中有任意一个匹配该状态即满足”，`!=` 表示没有任何同名结果匹配该状态，与 Mergify 行为一致；
 - commit status 的 context 如果没有同名 check run 会被合并进来；
 - `success`、`neutral`、`skipped`、`pending`、`failure`（包括 `timed_out`、`cancelled`、`action_required`、`failure`、`error` 等）可以区分；
-- 不存在的 check 视为 `missing`，`check-success == xxx` 为 false。
+- 不存在的 check 视为 `missing`，`check[xxx] == success` 为 false。
 
 #### created-at 说明
 
@@ -218,7 +219,7 @@ pull_request_rules:
     conditions:
       - base == master
       - approved-count >= 1
-      - check-success == ci-checks
+      - check[ci-checks] == success
     actions:
       queue:
         name: default
@@ -297,8 +298,8 @@ pull_request_rules:
       - or:
           - approved-count >= 1
           - label == ci:auto-merge
-      - check-success == lint
-      - check-success == test
+      - check[lint] == success
+      - check[test] == success
     actions:
       merge:
         method: squash

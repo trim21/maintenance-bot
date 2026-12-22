@@ -77,9 +77,9 @@ func TestConvertTypicalConfig(t *testing.T) {
 		"label == ci:auto-merge",
 		"head =* renovate/lockfile-maintenance-*",
 		"review-threads-unresolved == 0",
-		"check-success == test-checks",
+		"check[test-checks] == success",
 		"not:",
-		"check-failure == lint",
+		"check[lint] == failure",
 		"queue:",
 		"name: default",
 		"merge:",
@@ -91,7 +91,7 @@ func TestConvertTypicalConfig(t *testing.T) {
 			t.Fatalf("converted config missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "#commits-behind") || strings.Contains(text, "head*=") || strings.Contains(text, "check-success=") {
+	if strings.Contains(text, "#commits-behind") || strings.Contains(text, "head*=") || strings.Contains(text, "check-success") {
 		t.Fatalf("converted config still contains legacy syntax:\n%s", text)
 	}
 }

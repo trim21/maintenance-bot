@@ -238,28 +238,25 @@ func (c *comparisonCondition) String() string {
 }
 
 type checkCondition struct {
-	kind string
-	name string
+	name  string
+	state CheckState
 }
 
 func (c *checkCondition) Evaluate(st *PRState) bool {
-	switch c.kind {
-	case "check-success":
-		return st.HasCheckState(c.name, CheckSuccess)
-	case "check-failure":
-		return st.HasCheckState(c.name, CheckFailure)
-	case "check-neutral":
-		return st.HasCheckState(c.name, CheckNeutral)
-	case "check-skipped":
-		return st.HasCheckState(c.name, CheckSkipped)
-	case "check-pending":
-		return st.HasCheckState(c.name, CheckPending)
+	return st.HasCheckState(c.name, c.state)
+}
+
+var simpleCheckNameRegexp = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func formatCheckName(name string) string {
+	if simpleCheckNameRegexp.MatchString(name) {
+		return name
 	}
-	return false
+	return strconv.Quote(name)
 }
 
 func (c *checkCondition) String() string {
-	return c.kind + " == " + c.name
+	return "check[" + formatCheckName(c.name) + "] == " + string(c.state)
 }
 
 // ParseConditionList parses a YAML list of conditions as an implicit AND.
@@ -349,8 +346,28 @@ func parseComposite(key string, val any, depth int) (Condition, error) {
 }
 
 var (
-	leafConditionRegexp = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9-]*)\s*(==|!=|>=|<=|=~|!~|=\*|!\*|>|<)\s*(.+)$`)
+	leafConditionRegexp  = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9-]*)\s*(==|!=|>=|<=|=~|!~|=\*|!\*|>|<)\s*(.+)$`)
+	checkConditionRegexp = regexp.MustCompile("^check\\[((?:\"(?:[^\"\\\\]|\\\\.)*\")|(?:'(?:[^'\\\\]|\\\\.)*')|(?:\\x60[^\\x60]*\\x60)|(?:[^\\]]+))\\]\\s*(==|!=)\\s*(.+)$")
 )
+
+func parseCheckState(raw string) (CheckState, bool) {
+	switch CheckState(strings.ToLower(raw)) {
+	case CheckSuccess:
+		return CheckSuccess, true
+	case CheckFailure:
+		return CheckFailure, true
+	case CheckNeutral:
+		return CheckNeutral, true
+	case CheckSkipped:
+		return CheckSkipped, true
+	case CheckPending:
+		return CheckPending, true
+	case CheckMissing:
+		return CheckMissing, true
+	default:
+		return "", false
+	}
+}
 
 func parseConditionString(raw string, depth int) (Condition, error) {
 	s := strings.TrimSpace(raw)
@@ -364,6 +381,22 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 			return nil, err
 		}
 		return &NotCondition{Child: inner}, nil
+	}
+
+	if m := checkConditionRegexp.FindStringSubmatch(s); m != nil {
+		name := strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(m[1])))
+		if name == "" {
+			return nil, fmt.Errorf("condition %q: empty check name", raw)
+		}
+		state, ok := parseCheckState(strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(m[3]))))
+		if !ok {
+			return nil, fmt.Errorf("condition %q: invalid check state %q", raw, strings.TrimSpace(m[3]))
+		}
+		cond := Condition(&checkCondition{name: name, state: state})
+		if m[2] == "!=" {
+			cond = &NotCondition{Child: cond}
+		}
+		return cond, nil
 	}
 
 	m := leafConditionRegexp.FindStringSubmatch(s)
@@ -435,15 +468,6 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 			return nil, fmt.Errorf("condition %q: invalid date operator %q", raw, op)
 		}
 		cond = &comparisonCondition{field: field, op: op, value: value, duration: dur}
-	case "check-success", "check-failure", "check-neutral", "check-skipped", "check-pending":
-		switch op {
-		case "==":
-			cond = &checkCondition{kind: field, name: value}
-		case "!=":
-			cond = &NotCondition{Child: &checkCondition{kind: field, name: value}}
-		default:
-			return nil, fmt.Errorf("condition %q: check condition does not support operator %q", raw, op)
-		}
 	case "label":
 		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
 			return nil, fmt.Errorf("condition %q: invalid label operator %q", raw, op)

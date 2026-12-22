@@ -147,7 +147,7 @@ type Condition interface {
   - `CompareCommits(baseSHA, headSHA)` 得到 `BehindBy` 作为 `CommitsBehind`；
   - `ListReviews` 按用户取最新非 `COMMENTED` 状态，得到批准者列表 `ApprovedBy` 和 request changes 者列表 `ChangesRequestedBy`；计数条件直接比较列表长度；
   - `ListCheckRunsForRef`（分页上限）保留每个 name 的所有 check run 状态；再合并 `ListStatuses`（每个 context 最新一条，已被 check run 覆盖的同名 context 不重复加入）；
-  - `PRState.AllChecks` 保存同名多状态，`check-success` 等条件按“同名结果中任意一个匹配即满足”求值，与 Mergify 行为一致；
+  - `PRState.AllChecks` 保存同名多状态；`check[<name>] == <state>` 条件按“同名结果中任意一个匹配即满足”求值，`!=` 表示所有同名结果都不匹配该状态，与 Mergify 行为一致；
   - 配置需要时通过 GitHub GraphQL 查询 `reviewThreads` 未解决数量（分页上限）。
 
 ## Action 执行与队列状态机（`engine.go`）

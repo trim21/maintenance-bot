@@ -87,14 +87,15 @@ func TestConditionEvaluation(t *testing.T) {
 		{name: "label neq", conditions: "- label != ci:manual-merge", want: true},
 		{name: "label glob", conditions: "- label =* ci:*", want: true},
 		{name: "label regex", conditions: `- label =~ "ci:.*"`, want: true},
-		{name: "check success", conditions: "- check-success == lint", want: true},
-		{name: "check success false", conditions: "- check-success == test", want: false},
-		{name: "check failure", conditions: "- check-failure == test", want: true},
-		{name: "check failure neq", conditions: "- check-failure != lint", want: true},
-		{name: "check neutral", conditions: "- check-neutral == neutral", want: true},
-		{name: "check skipped", conditions: "- check-skipped == skip", want: true},
-		{name: "check pending", conditions: "- check-pending == pending", want: true},
-		{name: "check missing", conditions: "- check-success == missing", want: false},
+		{name: "check success", conditions: "- check[lint] == success", want: true},
+		{name: "check success false", conditions: "- check[test] == success", want: false},
+		{name: "check failure", conditions: "- check[test] == failure", want: true},
+		{name: "check failure neq", conditions: "- check[lint] != failure", want: true},
+		{name: "check neutral", conditions: "- check[neutral] == neutral", want: true},
+		{name: "check skipped", conditions: "- check[skip] == skipped", want: true},
+		{name: "check pending", conditions: "- check[pending] == pending", want: true},
+		{name: "check missing status", conditions: "- check[missing] == missing", want: true},
+		{name: "check missing success false", conditions: "- check[missing] == success", want: false},
 		{name: "conflict false", conditions: "- conflict", want: false},
 		{name: "negative conflict", conditions: "- not conflict", want: true},
 		{name: "conflict true", conditions: "- conflict", state: func(s *PRState) { s.Conflict = true }, want: true},
@@ -160,25 +161,35 @@ func TestCheckSuccessAnySameName(t *testing.T) {
 			"onlyfail": {CheckFailure},
 		},
 	}
-	cond := mustParseConditions(t, "- check-success == test\n- check-failure == test")
+	cond := mustParseConditions(t, "- check[test] == success\n- check[test] == failure")
 	if !cond.Evaluate(st) {
-		t.Fatalf("check-success should be true when any same-name check succeeded")
+		t.Fatalf("check[test] == success should be true when any same-name check succeeded")
 	}
-	if mustParseConditions(t, "- check-success == onlyfail").Evaluate(st) {
-		t.Fatalf("check-success should be false for only failing check")
+	if !mustParseConditions(t, "- check[test] == failure").Evaluate(st) {
+		t.Fatalf("check[test] == failure should be true when any same-name check failed")
 	}
-	if mustParseConditions(t, "- check-success == missing-anyway").Evaluate(st) {
-		t.Fatalf("check-success should be false for missing check")
+	if mustParseConditions(t, "- check[onlyfail] == success").Evaluate(st) {
+		t.Fatalf("check[onlyfail] == success should be false for only failing check")
+	}
+	if mustParseConditions(t, "- check[missing-anyway] == success").Evaluate(st) {
+		t.Fatalf("check[missing-anyway] == success should be false for missing check")
+	}
+	if !mustParseConditions(t, "- check[missing-anyway] == missing").Evaluate(st) {
+		t.Fatalf("missing check should match missing state")
 	}
 	legacy := &PRState{Checks: map[string]CheckState{"test": CheckSuccess}}
-	if !mustParseConditions(t, "- check-success == test").Evaluate(legacy) {
+	if !mustParseConditions(t, "- check[test] == success").Evaluate(legacy) {
 		t.Fatalf("legacy single check state should still work")
+	}
+	quoted := &PRState{AllChecks: map[string][]CheckState{"build (linux)": {CheckSuccess}}}
+	if !mustParseConditions(t, `- check["build (linux)"] == success`).Evaluate(quoted) {
+		t.Fatalf("quoted check name should work")
 	}
 }
 
 func TestConditionWithZeroNowAndNilChecks(t *testing.T) {
 	st := &PRState{}
-	cond := mustParseConditions(t, "- check-success == lint\n- conflict")
+	cond := mustParseConditions(t, "- check[lint] == success\n- conflict")
 	if cond.Evaluate(st) {
 		t.Fatal("expected false with zero state")
 	}
@@ -264,15 +275,20 @@ func TestConditionDepthLimit(t *testing.T) {
 	if _, err := ParseConditionList([]any{inner}); err == nil {
 		t.Fatal("expected depth error")
 	}
+	for _, bad := range []string{"- check[lint] == bogus", "- check[lint] > success", "- check-success == lint"} {
+		if _, err := ParseConditionList([]any{bad}); err == nil {
+			t.Fatalf("expected parse error for %q", bad)
+		}
+	}
 }
 
 func TestCollectCheckNames(t *testing.T) {
 	cond := mustParseConditions(t, `- or:
-    - check-success == lint
+    - check[lint] == success
     - and:
-        - check-failure == test
-        - not: check-skipped == skip
-- check-success == lint`)
+        - check[test] == failure
+        - not: check[skip] == skipped
+- check[lint] == success`)
 	names := CollectCheckNames(cond)
 	if len(names) != 3 {
 		t.Fatalf("got %v, want 3 unique check names", names)

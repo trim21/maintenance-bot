@@ -53,8 +53,8 @@ pull_request_rules:
             - head =* renovate/lockfile-maintenance-*
             - created-at > 24h ago
       - review-threads-unresolved == 0
-      - check-success == lint
-      - check-success == test
+      - check[lint] == success
+      - check[test] == success
     actions:
       queue:
         name: default
