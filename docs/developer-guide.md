@@ -102,7 +102,7 @@ maintenance-bot run --repo owner/name --pr 123
 `main.go` 支持 `migrate` 子命令，用个人 GitHub token 将默认分支上的 `.github/mergify.yml` 转换为 `.github/maintenance-bot.yaml` 并创建 PR：
 
 ```sh
-maintenance-bot migrate --repo owner/name [--branch maintenance-bot/migrate-config] [--dry-run]
+maintenance-bot migrate --repo owner/name [--branch ci/maintenance-bot-migrate-config] [--dry-run]
 ```
 
 - `internal/migrate/migrate.go` 定义旧配置结构（yaml KnownFields 严格解析），把旧字段、运算符、逻辑组合和 action 映射成新配置结构，输出前调用 `rules.ParseConfig` 校验；

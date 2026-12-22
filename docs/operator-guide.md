@@ -160,7 +160,7 @@ GITHUB_TOKEN=github_pat_xxx ./maintenance-bot migrate --repo owner/repo
 ```
 
 - `--repo owner/repo`：必填，目标仓库；
-- `--branch`：迁移 PR 使用的分支名，默认 `maintenance-bot/migrate-config`；
+- `--branch`：迁移 PR 使用的分支名，默认 `ci/maintenance-bot-migrate-config`；
 - `--dry-run`：只在标准输出打印转换后的 YAML，不创建分支和 PR；
 - 转换器支持现有 Mergify 的常见条件/action 语法（`=`、`!=`、`>`/`>=`/`<`/`<=`、`*=`、`~=`、`-` 取反、`and`/`or`/`not`、`#` 计数属性、label/merge/queue/backport action）；
 - 转换后的内容会在创建 PR 前用新的配置解析器校验；校验不通过时命令会失败并报告错误；

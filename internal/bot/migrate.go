@@ -24,7 +24,7 @@ func ParseMigrateArgs(args []string) (MigrateOptions, error) {
 	var opts MigrateOptions
 	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	fs.StringVar(&opts.Repo, "repo", "", "repository to migrate, in owner/name format")
-	fs.StringVar(&opts.Branch, "branch", "maintenance-bot/migrate-config", "branch name for the migration pull request")
+	fs.StringVar(&opts.Branch, "branch", "ci/maintenance-bot-migrate-config", "branch name for the migration pull request")
 	fs.BoolVar(&opts.DryRun, "dry-run", false, "print converted config without creating a branch or pull request")
 	if err := fs.Parse(args); err != nil {
 		return opts, err

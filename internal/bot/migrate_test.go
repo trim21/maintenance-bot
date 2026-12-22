@@ -45,7 +45,7 @@ func TestParseMigrateArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseMigrateArgs: %v", err)
 	}
-	if opts.Owner != "trim21" || opts.Name != "demo" || opts.Branch != "maintenance-bot/migrate-config" || opts.DryRun {
+	if opts.Owner != "trim21" || opts.Name != "demo" || opts.Branch != "ci/maintenance-bot-migrate-config" || opts.DryRun {
 		t.Fatalf("opts = %+v", opts)
 	}
 	opts, err = ParseMigrateArgs([]string{"--repo", "trim21/demo", "--branch", "custom", "--dry-run"})
@@ -84,7 +84,7 @@ func TestMigrateRepoDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	converted, prURL, err := MigrateRepo(context.Background(), &Clients{REST: rest}, MigrateOptions{
-		Owner: "o", Name: "r", Repo: "o/r", Branch: "maintenance-bot/migrate-config", DryRun: true,
+		Owner: "o", Name: "r", Repo: "o/r", Branch: "ci/maintenance-bot-migrate-config", DryRun: true,
 	})
 	if err != nil {
 		t.Fatalf("MigrateRepo: %v", err)
@@ -125,7 +125,7 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 		case req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/git/ref/heads/"):
 			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
 		case req.Method == http.MethodPost && req.URL.Path == "/repos/o/r/git/refs":
-			return jsonHTTPResponse(req, http.StatusCreated, `{"ref":"refs/heads/maintenance-bot/migrate-config","object":{"sha":"basesha"}}`), nil
+			return jsonHTTPResponse(req, http.StatusCreated, `{"ref":"refs/heads/ci/maintenance-bot-migrate-config","object":{"sha":"basesha"}}`), nil
 		case req.Method == http.MethodPut && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yaml":
 			var body struct {
 				Message string `json:"message"`
@@ -151,7 +151,7 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 			mu.Lock()
 			pullRequestBody = body
 			mu.Unlock()
-			return jsonHTTPResponse(req, http.StatusCreated, `{"number":1,"html_url":"https://github.com/o/r/pull/1","title":"Add .github/maintenance-bot.yaml","head":{"ref":"maintenance-bot/migrate-config"},"base":{"ref":"master"}}`), nil
+			return jsonHTTPResponse(req, http.StatusCreated, `{"number":1,"html_url":"https://github.com/o/r/pull/1","title":"Add .github/maintenance-bot.yaml","head":{"ref":"ci/maintenance-bot-migrate-config"},"base":{"ref":"master"}}`), nil
 		default:
 			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
 		}
@@ -161,7 +161,7 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, prURL, err := MigrateRepo(context.Background(), &Clients{REST: rest}, MigrateOptions{
-		Owner: "o", Name: "r", Repo: "o/r", Branch: "maintenance-bot/migrate-config",
+		Owner: "o", Name: "r", Repo: "o/r", Branch: "ci/maintenance-bot-migrate-config",
 	})
 	if err != nil {
 		t.Fatalf("MigrateRepo: %v", err)
@@ -171,10 +171,10 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if createdFilePath != "/repos/o/r/contents/.github/maintenance-bot.yaml" || createdBranch != "maintenance-bot/migrate-config" {
+	if createdFilePath != "/repos/o/r/contents/.github/maintenance-bot.yaml" || createdBranch != "ci/maintenance-bot-migrate-config" {
 		t.Fatalf("created file path=%q branch=%q", createdFilePath, createdBranch)
 	}
-	if pullRequestBody["head"] != "maintenance-bot/migrate-config" || pullRequestBody["base"] != "master" {
+	if pullRequestBody["head"] != "ci/maintenance-bot-migrate-config" || pullRequestBody["base"] != "master" {
 		t.Fatalf("pull request body = %+v", pullRequestBody)
 	}
 }
