@@ -157,6 +157,47 @@ func TestQueueEntryOrderSameBatchAndDeletion(t *testing.T) {
 	}
 }
 
+func TestQueueBlockAndRepoLock(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	if err := st.SetQueueBlock(ctx, "trim21/demo", 7, "sha-1", "merge failed"); err != nil {
+		t.Fatal(err)
+	}
+	block, ok, err := st.GetQueueBlock(ctx, "trim21/demo", 7)
+	if err != nil || !ok || block.HeadSHA != "sha-1" || block.Reason != "merge failed" {
+		t.Fatalf("queue block = %+v, ok=%v err=%v", block, ok, err)
+	}
+	if err := st.ClearQueueBlock(ctx, "trim21/demo", 7); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.GetQueueBlock(ctx, "trim21/demo", 7); err != nil || ok {
+		t.Fatalf("cleared queue block ok=%v err=%v", ok, err)
+	}
+
+	acquired, err := st.AcquireRepoLock(ctx, "trim21/demo", "worker-1", time.Minute)
+	if err != nil || !acquired {
+		t.Fatalf("acquire worker-1 = %v, %v", acquired, err)
+	}
+	acquired, err = st.AcquireRepoLock(ctx, "trim21/demo", "worker-2", time.Minute)
+	if err != nil || acquired {
+		t.Fatalf("acquire worker-2 should fail, got %v, %v", acquired, err)
+	}
+	if err := st.ReleaseRepoLock(ctx, "trim21/demo", "worker-1"); err != nil {
+		t.Fatal(err)
+	}
+	acquired, err = st.AcquireRepoLock(ctx, "trim21/demo", "worker-2", time.Minute)
+	if err != nil || !acquired {
+		t.Fatalf("acquire worker-2 after release = %v, %v", acquired, err)
+	}
+	if _, err := st.db.ExecContext(ctx, st.rebind(`UPDATE repo_locks SET expires_at = ? WHERE repo = ?`), time.Now().Add(-time.Minute).Unix(), "trim21/demo"); err != nil {
+		t.Fatal(err)
+	}
+	acquired, err = st.AcquireRepoLock(ctx, "trim21/demo", "worker-3", time.Minute)
+	if err != nil || !acquired {
+		t.Fatalf("acquire expired lock = %v, %v", acquired, err)
+	}
+}
+
 func TestIdleReposAndTouch(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

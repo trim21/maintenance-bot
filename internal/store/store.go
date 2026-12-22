@@ -39,6 +39,14 @@ type QueueEntry struct {
 	EnqueuedAt int64  `db:"enqueued_at"`
 }
 
+type QueueBlock struct {
+	Repo      string `db:"repo"`
+	PRNumber  int    `db:"pr_number"`
+	HeadSHA   string `db:"head_sha"`
+	Reason    string `db:"reason"`
+	UpdatedAt int64  `db:"updated_at"`
+}
+
 func Open(dsn string) (*Store, error) {
 	if dsn == "" {
 		dsn = "data/maintenance-bot.db"
@@ -124,6 +132,19 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			check_run_id BIGINT NOT NULL,
 			updated_at BIGINT NOT NULL,
 			PRIMARY KEY (repo, head_sha, name)
+		)`,
+		`CREATE TABLE IF NOT EXISTS queue_blocks (
+			repo TEXT NOT NULL,
+			pr_number BIGINT NOT NULL,
+			head_sha TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			updated_at BIGINT NOT NULL,
+			PRIMARY KEY (repo, pr_number)
+		)`,
+		`CREATE TABLE IF NOT EXISTS repo_locks (
+			repo TEXT PRIMARY KEY,
+			owner TEXT NOT NULL,
+			expires_at BIGINT NOT NULL
 		)`,
 	}
 	for _, stmt := range stmts {
@@ -235,6 +256,77 @@ func (s *Store) TouchRepo(ctx context.Context, fullName string) error {
 	return nil
 }
 
+func (s *Store) GetQueueBlock(ctx context.Context, repo string, pr int) (*QueueBlock, bool, error) {
+	var block QueueBlock
+	err := s.db.GetContext(ctx, &block, s.rebind(
+		`SELECT repo, pr_number, head_sha, reason, updated_at FROM queue_blocks WHERE repo = ? AND pr_number = ?`,
+	), repo, pr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("get queue block: %w", err)
+	}
+	return &block, true, nil
+}
+
+func (s *Store) SetQueueBlock(ctx context.Context, repo string, pr int, headSHA, reason string) error {
+	_, err := s.db.ExecContext(ctx, s.rebind(
+		`INSERT INTO queue_blocks (repo, pr_number, head_sha, reason, updated_at)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT (repo, pr_number) DO UPDATE SET
+		   head_sha = excluded.head_sha,
+		   reason = excluded.reason,
+		   updated_at = excluded.updated_at`,
+	), repo, pr, headSHA, reason, time.Now().Unix())
+	if err != nil {
+		return fmt.Errorf("set queue block: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ClearQueueBlock(ctx context.Context, repo string, pr int) error {
+	if _, err := s.db.ExecContext(ctx, s.rebind(
+		`DELETE FROM queue_blocks WHERE repo = ? AND pr_number = ?`,
+	), repo, pr); err != nil {
+		return fmt.Errorf("clear queue block: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) AcquireRepoLock(ctx context.Context, repo, owner string, ttl time.Duration) (bool, error) {
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	now := time.Now()
+	if _, err := s.db.ExecContext(ctx, s.rebind(
+		`DELETE FROM repo_locks WHERE repo = ? AND expires_at <= ?`,
+	), repo, now.Unix()); err != nil {
+		return false, fmt.Errorf("delete expired repo lock: %w", err)
+	}
+	res, err := s.db.ExecContext(ctx, s.rebind(
+		`INSERT INTO repo_locks (repo, owner, expires_at) VALUES (?, ?, ?)
+		 ON CONFLICT (repo) DO NOTHING`,
+	), repo, owner, now.Add(ttl).Unix())
+	if err != nil {
+		return false, fmt.Errorf("acquire repo lock: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *Store) ReleaseRepoLock(ctx context.Context, repo, owner string) error {
+	if _, err := s.db.ExecContext(ctx, s.rebind(
+		`DELETE FROM repo_locks WHERE repo = ? AND owner = ?`,
+	), repo, owner); err != nil {
+		return fmt.Errorf("release repo lock: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) Enqueue(ctx context.Context, repo, queue string, pr int, at time.Time) (bool, error) {
 	if at.IsZero() {
 		at = time.Now()
@@ -295,7 +387,7 @@ func (s *Store) DeleteRepos(ctx context.Context, fullNames []string) error {
 		if fullName == "" {
 			continue
 		}
-		for _, table := range []string{"queue_entries", "repo_configs", "check_runs"} {
+		for _, table := range []string{"queue_entries", "queue_blocks", "repo_configs", "check_runs", "repo_locks"} {
 			if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM "+table+" WHERE repo = ?"), fullName); err != nil {
 				return fmt.Errorf("delete %s rows for %s: %w", table, fullName, err)
 			}

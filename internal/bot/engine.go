@@ -2,6 +2,8 @@ package bot
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,7 +19,12 @@ import (
 	"github.com/trim21/maintenance-bot/internal/store"
 )
 
-const maxQueueLoopSteps = 50
+const (
+	maxQueueLoopSteps = 50
+	repoLockTTL       = 10 * time.Minute
+)
+
+var ErrRepoLocked = errors.New("repository is locked by another worker")
 
 type clientPair struct {
 	rest *github.Client
@@ -46,10 +53,13 @@ type Engine struct {
 	clientCache map[int64]*clientPair
 	tokenClient *clientPair
 
-	locks sync.Map
+	locks     sync.Map
+	lockOwner string
 }
 
 func NewEngine(st *store.Store, clients githubapp.ClientCreator, configPath string) *Engine {
+	var random [8]byte
+	_, _ = rand.Read(random[:])
 	return &Engine{
 		store:       st,
 		clients:     clients,
@@ -57,14 +67,29 @@ func NewEngine(st *store.Store, clients githubapp.ClientCreator, configPath stri
 		cfgCache:    make(map[string]cachedConfig),
 		reqCache:    make(map[string]cachedRequirements),
 		clientCache: make(map[int64]*clientPair),
+		lockOwner:   hex.EncodeToString(random[:]),
 	}
 }
 
-func (e *Engine) lockRepo(fullName string) func() {
+func (e *Engine) lockRepo(ctx context.Context, fullName string) (func(), error) {
+	if e.store != nil {
+		acquired, err := e.store.AcquireRepoLock(ctx, fullName, e.lockOwner, repoLockTTL)
+		if err != nil {
+			return nil, err
+		}
+		if !acquired {
+			return nil, ErrRepoLocked
+		}
+		return func() {
+			if err := e.store.ReleaseRepoLock(context.Background(), fullName, e.lockOwner); err != nil {
+				log.Warn().Err(err).Str("repo", fullName).Msg("release repository lock failed")
+			}
+		}, nil
+	}
 	mu, _ := e.locks.LoadOrStore(fullName, &sync.Mutex{})
 	m := mu.(*sync.Mutex)
 	m.Lock()
-	return m.Unlock
+	return m.Unlock, nil
 }
 
 func (e *Engine) getClients(installationID int64) (*clientPair, error) {
@@ -253,6 +278,9 @@ func (e *Engine) RequeuePR(ctx context.Context, repo *store.Repo, number int) er
 			return err
 		}
 	}
+	if err := e.store.ClearQueueBlock(ctx, repo.FullName, number); err != nil {
+		log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("clear queue block failed")
+	}
 	return e.Rescan(ctx, repo, number, 0)
 }
 
@@ -282,7 +310,10 @@ func (e *Engine) RefreshDefaultBranch(ctx context.Context, repo *store.Repo) err
 }
 
 func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) error {
-	unlock := e.lockRepo(repo.FullName)
+	unlock, err := e.lockRepo(ctx, repo.FullName)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	cp, err := e.getClients(repo.InstallationID)
 	if err != nil {
@@ -310,7 +341,10 @@ func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) er
 }
 
 func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, newCommit bool, runQueues bool, enqueuedAt time.Time) error {
-	unlock := e.lockRepo(repo.FullName)
+	unlock, err := e.lockRepo(ctx, repo.FullName)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 
 	cp, err := e.getClients(repo.InstallationID)
@@ -463,34 +497,50 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Not queued", blockedReason, "neutral")
 			}
 		} else {
-			inserted, err := e.store.Enqueue(ctx, repo.FullName, queueAction.Name, number, enqueuedAt)
-			if err != nil {
-				return err
-			}
-			if inserted {
-				log.Info().
-					Str("repo", repo.FullName).
-					Int("pr", number).
-					Str("queue", queueAction.Name).
-					Msg("pull request enqueued")
-			}
-			mq := cfg.MergeQueue
-			if mq.DequeuedLabel != "" {
-				if err := removeLabels(ctx, cp.rest, owner, name, number, []string{mq.DequeuedLabel}, state.Labels); err != nil {
-					return err
+			blockedByRecord := false
+			if block, ok, err := e.store.GetQueueBlock(ctx, repo.FullName, number); err != nil {
+				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("read queue block failed")
+			} else if ok {
+				if block.HeadSHA == headSHA {
+					blockedByRecord = true
+					e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Blocked", block.Reason, "neutral")
+				} else if err := e.store.ClearQueueBlock(ctx, repo.FullName, number); err != nil {
+					log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("clear stale queue block failed")
 				}
 			}
-			if mq.QueuedLabel != "" {
-				if err := addLabels(ctx, cp.rest, owner, name, number, []string{mq.QueuedLabel}, state.Labels); err != nil {
+			if !blockedByRecord {
+				inserted, err := e.store.Enqueue(ctx, repo.FullName, queueAction.Name, number, enqueuedAt)
+				if err != nil {
 					return err
 				}
+				if err := e.store.ClearQueueBlock(ctx, repo.FullName, number); err != nil {
+					log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("clear queue block failed")
+				}
+				if inserted {
+					log.Info().
+						Str("repo", repo.FullName).
+						Int("pr", number).
+						Str("queue", queueAction.Name).
+						Msg("pull request enqueued")
+				}
+				mq := cfg.MergeQueue
+				if mq.DequeuedLabel != "" {
+					if err := removeLabels(ctx, cp.rest, owner, name, number, []string{mq.DequeuedLabel}, state.Labels); err != nil {
+						return err
+					}
+				}
+				if mq.QueuedLabel != "" {
+					if err := addLabels(ctx, cp.rest, owner, name, number, []string{mq.QueuedLabel}, state.Labels); err != nil {
+						return err
+					}
+				}
+				position := e.queuePosition(ctx, repo.FullName, queueAction.Name, number)
+				summary := fmt.Sprintf("Queued in `%s`", queueAction.Name)
+				if position != "" {
+					summary += fmt.Sprintf(" at position %s", position)
+				}
+				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Queued", summary+".", "neutral")
 			}
-			position := e.queuePosition(ctx, repo.FullName, queueAction.Name, number)
-			summary := fmt.Sprintf("Queued in `%s`", queueAction.Name)
-			if position != "" {
-				summary += fmt.Sprintf(" at position %s", position)
-			}
-			e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Queued", summary+".", "neutral")
 		}
 	} else if mergeAction != nil {
 		switch {
@@ -780,6 +830,9 @@ func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, 
 	if err := e.store.Dequeue(ctx, repo.FullName, queueName, prNumber); err != nil {
 		return err
 	}
+	if err := e.store.SetQueueBlock(ctx, repo.FullName, prNumber, state.HeadSHA, reason); err != nil {
+		log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("save queue block failed")
+	}
 	if cfg.MergeQueue.QueuedLabel != "" && state.Labels[cfg.MergeQueue.QueuedLabel] {
 		if err := removeLabels(ctx, cp.rest, repo.Owner, repo.Name, prNumber, []string{cfg.MergeQueue.QueuedLabel}, state.Labels); err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("failed to remove queued label")
@@ -819,22 +872,35 @@ func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, focusPR, newCommi
 	if err != nil {
 		return err
 	}
-	numbers, err := listOpenPRNumbers(ctx, cp.rest, repo.Owner, repo.Name)
-	if err != nil {
-		return err
-	}
-	ordered := buildScanOrder(numbers, focusPR)
 	batchTime := time.Now()
-	for i, number := range ordered {
-		enqueueAt := batchTime.Add(time.Duration(i))
-		if err := e.processPR(ctx, repo, number, number == newCommitPR, false, enqueueAt); err != nil {
-			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("rescan pull request failed")
+	if focusPR > 0 {
+		if e.store != nil {
+			if err := e.store.ClearQueueBlock(ctx, repo.FullName, focusPR); err != nil {
+				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", focusPR).Msg("clear queue block failed")
+			}
+		}
+		if err := e.processPR(ctx, repo, focusPR, focusPR == newCommitPR, false, batchTime); err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", focusPR).Msg("rescan pull request failed")
+		}
+	} else {
+		numbers, err := listOpenPRNumbers(ctx, cp.rest, repo.Owner, repo.Name)
+		if err != nil {
+			return err
+		}
+		for i, number := range buildScanOrder(numbers, 0) {
+			enqueueAt := batchTime.Add(time.Duration(i))
+			if err := e.processPR(ctx, repo, number, number == newCommitPR, false, enqueueAt); err != nil {
+				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("rescan pull request failed")
+			}
 		}
 	}
 
-	// Run queues once after all open PRs have been evaluated, so every
+	// Run queues after the affected PRs have been evaluated, so every
 	// eligible PR is enqueued before the queue head is processed.
-	unlock := e.lockRepo(repo.FullName)
+	unlock, err := e.lockRepo(ctx, repo.FullName)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	cfg, err := e.loadConfig(ctx, cp.rest, repo)
 	if errors.Is(err, ErrConfigNotFound) {

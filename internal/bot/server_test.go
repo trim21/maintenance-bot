@@ -236,8 +236,8 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("review job = %+v", job)
 	}
 
-	// check_run with linked PRs.
-	checkBody := pullRequestEnvelope("created", 9)
+	// check_run with linked PRs (only completed events trigger scans).
+	checkBody := pullRequestEnvelope("completed", 9)
 	checkBody = strings.Replace(checkBody, `"pull_request":{"number":9}`, `"pull_request":{"number":9},"check_run":{"head_sha":"abc","pull_requests":[{"number":9}]}`, 1)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, signedRequest(t, s.secret, "check_run", "d-check1", checkBody))

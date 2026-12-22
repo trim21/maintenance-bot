@@ -414,9 +414,9 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Every relevant event re-evaluates all open PRs of the repository. For
-	// PR-scoped events the target PR is scanned first; repository-wide events
-	// scan open PRs in ascending PR number order.
+	// PR-scoped events only re-evaluate the affected PR; repository-wide
+	// events (push, status, scheduled idle scans) scan all open PRs in
+	// ascending PR number order.
 	focusPR := 0
 	newCommitPR := 0
 	switch eventType {
@@ -436,6 +436,10 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			focusPR = env.Number
 		}
 	case "check_run":
+		if env.Action != "completed" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		if env.CheckRun != nil && len(env.CheckRun.PullRequests) > 0 {
 			focusPR = env.CheckRun.PullRequests[0].Number
 		}
