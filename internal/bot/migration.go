@@ -29,6 +29,10 @@ const (
 	migrationCheckInterval  = 6 * time.Hour
 	migrationRetryDelay     = time.Hour
 	migrationCreateLease    = 15 * time.Minute
+
+	migrationPRTitle         = "ci: migrate Mergify to maintenance-bot"
+	legacyMigrationPRTitle   = "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
+	previousMigrationPRTitle = "ci: migrate .github/mergify.yml to .github/maintenance-bot.yaml"
 )
 
 var defaultMigrationStart = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
@@ -253,7 +257,7 @@ func (e *Engine) attemptMigration(ctx context.Context, repo *store.Repo, now tim
 		cleanupBranch()
 		return fail(err)
 	}
-	title := "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
+	title := migrationPRTitle
 	body := "This pull request adds `.github/maintenance-bot.yaml`, converted from `.github/mergify.yml` and validated against the maintenance-bot configuration syntax.\n\nThe old `.github/mergify.yml` is removed after migration."
 	pr, _, err := rest.PullRequests.Create(ctx, repo.Owner, repo.Name, github.CreatePullRequest{
 		Title: &title,
@@ -350,6 +354,18 @@ func (e *Engine) refreshMigrationPR(ctx context.Context, repo store.Repo, now ti
 		repo.MigrationState = migrationStateClosed
 		repo.MigrationNextAttemptAt = 0
 	} else {
+		if pr.GetTitle() == legacyMigrationPRTitle || pr.GetTitle() == previousMigrationPRTitle {
+			title := migrationPRTitle
+			if _, _, err := cp.rest.PullRequests.Edit(ctx, repo.Owner, repo.Name, repo.MigrationPRNumber, &github.PullRequest{Title: &title}); err != nil {
+				repo.MigrationState = migrationStateOpen
+				repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
+				repo.MigrationError = fmt.Sprintf("update migration pull request title: %v", err)
+				if updateErr := e.store.UpdateRepoMigration(ctx, repo); updateErr != nil {
+					return updateErr
+				}
+				return err
+			}
+		}
 		repo.MigrationState = migrationStateOpen
 		repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
 	}

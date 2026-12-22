@@ -195,7 +195,7 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 	if deletedFilePath != "/repos/o/r/contents/.github/mergify.yml" || deletedBranch != "ci/maintenance-bot-migrate-config" || deletedSHA != "legacysha" {
 		t.Fatalf("deleted file path=%q branch=%q sha=%q", deletedFilePath, deletedBranch, deletedSHA)
 	}
-	if pullRequestBody["head"] != "ci/maintenance-bot-migrate-config" || pullRequestBody["base"] != "master" {
+	if pullRequestBody["head"] != "ci/maintenance-bot-migrate-config" || pullRequestBody["base"] != "master" || pullRequestBody["title"] != migrationPRTitle {
 		t.Fatalf("pull request body = %+v", pullRequestBody)
 	}
 }

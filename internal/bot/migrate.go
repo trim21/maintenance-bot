@@ -134,7 +134,7 @@ func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]
 		return nil, "", fmt.Errorf("delete .github/mergify.yml on %s: %w", opts.Branch, err)
 	}
 
-	title := "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
+	title := migrationPRTitle
 	body := "This pull request adds `.github/maintenance-bot.yaml`, converted from `.github/mergify.yml` and validated against the maintenance-bot configuration syntax.\n\nThe old `.github/mergify.yml` is removed after migration."
 	pr, _, err := rest.PullRequests.Create(ctx, opts.Owner, opts.Name, github.CreatePullRequest{
 		Title: &title,
