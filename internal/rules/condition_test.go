@@ -69,10 +69,14 @@ func TestConditionEvaluation(t *testing.T) {
 		{name: "approved-by glob", conditions: "- approved-by =* a*", want: true},
 		{name: "changes-requested-by empty neq", conditions: "- changes-requested-by != alice", want: true},
 		{name: "changes-requested-by empty eq", conditions: "- changes-requested-by == alice", want: false},
-		{name: "created at older", conditions: "- created-at > 24h ago", want: true},
-		{name: "created at duration colon", conditions: "- created-at <= 48:00 ago", want: true},
-		{name: "created at younger false", conditions: "- created-at < 24h ago", want: false},
-		{name: "created at days", conditions: "- created-at > 1d ago", want: true},
+		{name: "created at older than 24h", conditions: "- created-at < 24h ago", want: true},
+		{name: "created at older than 24h gt false", conditions: "- created-at > 24h ago", want: false},
+		{name: "created at duration colon", conditions: "- created-at > 48:00 ago", want: true},
+		{name: "created at days", conditions: "- created-at < 1d ago", want: true},
+		{name: "created at recent", conditions: "- created-at > 24h ago", state: func(s *PRState) { s.CreatedAt = s.Now.Add(-time.Hour) }, want: true},
+		{name: "created at exact 24h equality", conditions: "- created-at == 24h ago", state: func(s *PRState) { s.CreatedAt = s.Now.Add(-24 * time.Hour) }, want: true},
+		{name: "created at exact 24h gt false", conditions: "- created-at > 24h ago", state: func(s *PRState) { s.CreatedAt = s.Now.Add(-24 * time.Hour) }, want: false},
+		{name: "created at exact 24h lte true", conditions: "- created-at <= 24h ago", state: func(s *PRState) { s.CreatedAt = s.Now.Add(-24 * time.Hour) }, want: true},
 		{name: "head glob", conditions: "- head =* renovate/lockfile-maintenance-*", want: true},
 		{name: "head glob anywhere", conditions: "- head =* *lockfile*", want: true},
 		{name: "head glob question", conditions: "- head =* renovate/lockfile-maintenance-???", want: true},
@@ -120,12 +124,21 @@ func TestConditionEvaluation(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "nested and under not",
+			name: "nested and under not older lockfile",
 			conditions: `- not:
     and:
       - "head =* renovate/lockfile-maintenance-*"
       - created-at > 24h ago`,
-			want: false,
+			want: true,
+		},
+		{
+			name: "nested and under not recent lockfile",
+			conditions: `- not:
+    and:
+      - "head =* renovate/lockfile-maintenance-*"
+      - created-at > 24h ago`,
+			state: func(s *PRState) { s.CreatedAt = s.Now.Add(-time.Hour) },
+			want:  false,
 		},
 		{
 			name: "implicit and",

@@ -146,7 +146,7 @@ conditions:
 | `changes-requested-by` | 当前 request changes review 的用户名列表；支持 `==`/`!=`/`=~`/`=*` |
 | `changes-requested-count` | 当前 request changes review 的用户数 |
 | `review-threads-unresolved` | 未解决的 review thread 数（通过 GraphQL 查询） |
-| `created-at` | 相对创建时间，如 `created-at > 24h ago` 表示 PR 年龄超过 24 小时；支持 `d`/`h`/`m`/`s` 和 `HH:MM[:SS]` |
+| `created-at` | PR 创建时间，与 `now - duration` 的时间点比较；如 `created-at > 24h ago` 表示最近 24 小时内创建。支持 `d`/`h`/`m`/`s` 和 `HH:MM[:SS]` |
 | `check[<name>]` | 指定 check run 或 commit status 的状态，如 `check[ci-checks] == success`；支持 `==` / `!=`，状态值见下文 |
 
 #### check 状态说明
@@ -160,7 +160,7 @@ conditions:
 
 #### created-at 说明
 
-`created-at > 24h ago` 表示“PR 创建时间早于 24 小时前”，即年龄大于 24 小时；`created-at <= 48:00 ago` 表示年龄不超过 48 小时。
+`created-at` 比较的是 PR 创建时间与相对时间点 `now - duration`，语义与 Mergify 一致：`created-at > 24h ago` 表示 PR 在最近 24 小时内创建（年龄小于 24 小时），`created-at <= 24h ago` 表示 PR 创建已满 24 小时（年龄大于等于 24 小时）。`created-at <= 48:00 ago` 表示创建已满 48 小时。
 
 时间条件不依赖新的 PR 事件：有事件时会即时触发扫描；如果整个仓库连续 `SCAN_INTERVAL`（默认 2 小时）没有任何事件或扫描，服务会安排一次空闲仓库的全量扫描。因此例如 PR 创建满 48 小时后，即使期间没有任何 CI/评论事件，也会在仓库空闲后的扫描中被评估并执行对应 action。
 
