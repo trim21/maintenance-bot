@@ -147,6 +147,10 @@ func Convert(data []byte) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("pull_request_rules[%d] %q: %w", i, rule.Name, err)
 		}
+		conditions, err = formatConvertedConditions(conditions)
+		if err != nil {
+			return nil, fmt.Errorf("pull_request_rules[%d] %q: %w", i, rule.Name, err)
+		}
 		actions, err := convertActions(rule.Actions)
 		if err != nil {
 			return nil, fmt.Errorf("pull_request_rules[%d] %q: %w", i, rule.Name, err)
@@ -167,6 +171,22 @@ func Convert(data []byte) ([]byte, error) {
 	}
 	header := "# Migrated from .github/mergify.yml by maintenance-bot\n"
 	return append([]byte(header), converted...), nil
+}
+
+func formatConvertedConditions(conditions []any) ([]any, error) {
+	out := make([]any, len(conditions))
+	for i, item := range conditions {
+		if _, ok := item.(string); ok {
+			out[i] = item
+			continue
+		}
+		cond, err := rules.ParseConditionList([]any{item})
+		if err != nil {
+			return nil, err
+		}
+		out[i] = cond.String()
+	}
+	return out, nil
 }
 
 func convertActions(actions legacyActions) (outputActions, error) {
