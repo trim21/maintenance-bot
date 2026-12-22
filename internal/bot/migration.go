@@ -63,7 +63,7 @@ func migrationStartFor(cfg Config) time.Time {
 
 func migrationWeeksFor(cfg Config) int {
 	if cfg.MigrationWeeks <= 0 {
-		return 40
+		return 30
 	}
 	return cfg.MigrationWeeks
 }
@@ -77,9 +77,9 @@ func migrationDueAt(fullName string, cfg Config) time.Time {
 	return start.AddDate(0, 0, int(weekOffset)*7).Add(time.Duration(hourOffset) * time.Hour)
 }
 
-// InitializeMigrationSchedules assigns deterministic migration dates to repos
-// that have never been scheduled. Existing state is preserved.
-func (e *Engine) InitializeMigrationSchedules(ctx context.Context, cfg Config) error {
+// InitializeMigrationState clears legacy persisted schedule timestamps. The
+// migration due time is derived from the repository name at tick time.
+func (e *Engine) InitializeMigrationState(ctx context.Context) error {
 	if e.store == nil {
 		return nil
 	}
@@ -89,11 +89,10 @@ func (e *Engine) InitializeMigrationSchedules(ctx context.Context, cfg Config) e
 	}
 	for i := range repos {
 		repo := &repos[i]
-		if repo.MigrationState != "" && (repo.MigrationState != migrationStateNotCreated || repo.MigrationNextAttemptAt != 0) {
+		if repo.MigrationState != migrationStateNotCreated || repo.MigrationError != "" || repo.MigrationNextAttemptAt == 0 {
 			continue
 		}
-		repo.MigrationState = migrationStateNotCreated
-		repo.MigrationNextAttemptAt = migrationDueAt(repo.FullName, cfg).Unix()
+		repo.MigrationNextAttemptAt = 0
 		if err := e.store.UpdateRepoMigration(ctx, *repo); err != nil {
 			return err
 		}
@@ -101,11 +100,25 @@ func (e *Engine) InitializeMigrationSchedules(ctx context.Context, cfg Config) e
 	return nil
 }
 
+func migrationCandidateDue(repo store.Repo, now time.Time, cfg Config) bool {
+	switch repo.MigrationState {
+	case migrationStateCreating:
+		return repo.MigrationNextAttemptAt <= now.Unix()
+	case "", migrationStateNotCreated:
+		if repo.MigrationError != "" || repo.MigrationNextAttemptAt != 0 {
+			return repo.MigrationNextAttemptAt <= now.Unix()
+		}
+		return !now.Before(migrationDueAt(repo.FullName, cfg))
+	default:
+		return false
+	}
+}
+
 func (e *Engine) RunMigrationTick(ctx context.Context, now time.Time, cfg Config) error {
 	if e.store == nil || !cfg.AutoMigrate {
 		return nil
 	}
-	if err := e.InitializeMigrationSchedules(ctx, cfg); err != nil {
+	if err := e.InitializeMigrationState(ctx); err != nil {
 		return err
 	}
 	var firstErr error
@@ -121,12 +134,12 @@ func (e *Engine) RunMigrationTick(ctx context.Context, now time.Time, cfg Config
 			}
 		}
 	}
-	due, err := e.store.ListReposDueForMigrationCreate(ctx, now.Unix())
+	due, err := e.store.ListReposForMigrationCreate(ctx)
 	if err != nil {
 		return err
 	}
 	for _, candidate := range due {
-		if now.Unix() < candidate.MigrationNextAttemptAt {
+		if !migrationCandidateDue(candidate, now, cfg) {
 			continue
 		}
 		unlock, err := e.lockRepo(ctx, candidate.FullName)
@@ -147,7 +160,7 @@ func (e *Engine) RunMigrationTick(ctx context.Context, now time.Time, cfg Config
 			}
 			continue
 		}
-		if (fresh.MigrationState != migrationStateNotCreated && fresh.MigrationState != migrationStateCreating) || fresh.MigrationNextAttemptAt > now.Unix() {
+		if !migrationCandidateDue(*fresh, now, cfg) {
 			unlock()
 			continue
 		}

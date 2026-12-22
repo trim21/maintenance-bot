@@ -75,9 +75,9 @@ func TestOpenAddsRepoMigrationColumns(t *testing.T) {
 		got.MigrationError != "retry later" {
 		t.Fatalf("migration fields = %+v", got)
 	}
-	due, err := st.ListReposDueForMigrationCreate(ctx, 100)
+	due, err := st.ListReposForMigrationCreate(ctx)
 	if err != nil || len(due) != 1 || due[0].FullName != "o/r" {
-		t.Fatalf("due create = %+v, %v", due, err)
+		t.Fatalf("create candidates = %+v, %v", due, err)
 	}
 	if latest, err := st.LatestMigrationCreatedAt(ctx); err != nil || latest != 90 {
 		t.Fatalf("latest created = %d, %v", latest, err)
