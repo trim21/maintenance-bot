@@ -30,7 +30,24 @@ const (
 	migrationRetryDelay     = time.Hour
 	migrationCreateLease    = 15 * time.Minute
 	migrationHashSalt       = ":4323"
+)
 
+var migrationNameSalts = map[string]string{
+	"trim21/overlay-s3":               ":4323:9",
+	"bangumi/frontend":                ":4323:57",
+	"bangumi/server":                  ":4323:8",
+	"trim21/bangumi-episode-calendar": ":4323:23",
+}
+
+func migrationHash(fullName string) [32]byte {
+	salt := migrationHashSalt
+	if nameSalt, ok := migrationNameSalts[fullName]; ok {
+		salt = nameSalt
+	}
+	return sha256.Sum256([]byte(fullName + salt))
+}
+
+const (
 	migrationPRTitle           = "ci: migrate Mergify to maintenance-bot"
 	legacyMigrationPRTitle     = "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
 	previousMigrationPRTitle   = "ci: migrate .github/mergify.yml to .github/maintenance-bot.yaml"
@@ -71,7 +88,7 @@ func migrationWeeksFor(cfg Config) int {
 }
 
 func migrationDueAt(fullName string, cfg Config) time.Time {
-	sum := sha256.Sum256([]byte(fullName + migrationHashSalt))
+	sum := migrationHash(fullName)
 	start := migrationStartFor(cfg)
 	weeks := uint64(migrationWeeksFor(cfg))
 	weekOffset := binary.BigEndian.Uint64(sum[0:8]) % weeks
