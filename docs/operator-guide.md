@@ -19,7 +19,7 @@
 | Commit statuses | Read | 读取 commit status |
 | Metadata | Read | GitHub App 必需基础权限 |
 
-如果 App 有权限读取仓库 ruleset（分支规则 API），Bot 会同时读取 `allowed_merge_methods` 和 `required_approving_review_count` 作为队列/合并前置条件；没有权限时记录日志并回退为只按配置条件和 GitHub 合并 API 行为处理。
+如果 App 有权限读取仓库 ruleset（分支规则 API），Bot 会读取 allowed merge methods、required approving review count、code owner / required reviewers、review thread resolution、required status checks 和 extra approval for unattributed changes 作为队列/合并前置条件；没有权限时记录日志并回退为只按配置条件和 GitHub 合并 API 行为处理。
 
 ### Webhook 与事件
 
@@ -31,7 +31,7 @@
   - `check_run`
   - `status`
   - `push`
-  - `issue_comment`（用于 `@maintenance-bot refresh` / `@maintenance-bot dequeue` 手动命令）
+  - `issue_comment`（用于 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue` 手动命令）
   - `installation`（安装创建/删除时同步或清理仓库）
   - `installation_repositories`（给已有安装添加/移除仓库时同步或清理仓库）
 - 事件由 GitHub 自动推送到 App 的 webhook URL，不需要为每个仓库单独创建 webhook。
@@ -153,11 +153,13 @@ Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yml` 时还会�
 - `repos`：见过的仓库、owner、name、`installation_id`、默认分支名、默认分支最新 commit SHA、更新时间；
 - `queue_entries`：PR 入队记录（repo、queue_name、pr_number、enqueued_at）；
 - `repo_configs`：按 `(repo, commit_sha, path)` 缓存的默认分支配置文件内容；
-- `check_runs`：记录每个 `(repo, head_sha, check_name)` 对应的 check run ID，用于重复评估时更新已有 check run。
+- `check_runs`：记录每个 `(repo, head_sha, check_name)` 对应的 check run ID，用于重复评估时更新已有 check run；
+- `queue_blocks`：记录 PR 出队/失败时的 head SHA 和原因，避免同一 head SHA 反复入队失败；
+- `repo_locks`：数据库级仓库租约锁，多实例部署时串行处理同一仓库。
 
 配置文件按默认分支 commit SHA 缓存：首次遇到仓库时读取一次分支 head 写入 `repos.default_branch_sha`，之后 push 到默认分支会更新该 SHA 并重新获取配置；SHA 不变时直接使用内存/数据库缓存，不重复请求 GitHub Contents API。
 
-SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。PostgreSQL 直接使用 DSN，支持多实例并发。
+SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。PostgreSQL 直接使用 DSN，支持多实例并发；同一仓库的 work 通过 `repo_locks` 数据库租约串行化。
 
 ## 5. 健康检查与日志
 
@@ -178,13 +180,13 @@ SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。Postgre
   - 正则和 glob 在解析时编译成 RE2（线性时间），不会出现回溯爆炸；
   - check runs/statuses/reviews/review threads 分页都有上限；
 - webhook 请求有 5 MiB body 限制，并校验 `X-Hub-Signature-256` HMAC；
-- 同一仓库的任务通过仓库锁串行执行，避免并发合并/改标签冲突；
+- 同一仓库的任务通过数据库仓库锁串行执行，避免并发合并/改标签冲突；锁有 10 分钟 TTL，进程异常退出后会自动过期；
 - 同一个事件 delivery ID 在数据库中只处理一次。
 
 ## 7. 常见问题
 
 - **webhook 返回 401**：`GITHUB_WEBHOOK_SECRET` 与 GitHub App 设置不一致，或代理修改了请求体。
-- **安装后仓库还没被扫描**：当前只在收到仓库事件或首次 push/PR 事件后写入 `repos` 表；安装后等待该仓库的任意一个订阅事件即可。
+- **安装后仓库还没被扫描**：确认 `installation` / `installation_repositories` 事件已订阅；Bot 会同步 installation 的仓库列表并触发 rescan。如果事件丢失，收到该仓库的任意订阅事件后也会写入 `repos` 表。
 - **合并总是失败**：检查 App 权限（Pull requests write、Issues write）、仓库分支保护规则、GitHub API 返回错误日志。
 - **SQLite 权限错误**：确保容器/进程对 `DATABASE_URL` 所在目录有写权限（Docker 挂载 `/data` 时使用 `/data/maintenance-bot.db`）。
 - **没有收到 webhook**：确认 GitHub App 的 Webhook URL 可从公网访问、已勾选所需事件、App 已安装到对应仓库。

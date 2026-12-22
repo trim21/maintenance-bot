@@ -46,8 +46,8 @@ internal/
    - 忽略非订阅事件和非默认分支 push；
    - 用 `X-GitHub-Delivery` 在 `deliveries` 表去重；
    - `installation` / `installation_repositories` 事件入队安装同步/清理任务：`created`/新增仓库调用 `Apps.ListRepos` 同步 `repos` 并对其入队 rescan，`deleted`/移除仓库删除对应仓库及队列/配置缓存/check run 记录；
-   - `issue_comment` 事件解析 `@maintenance-bot refresh` / `@maintenance-bot dequeue`，只接受 `OWNER` / `MEMBER` / `COLLABORATOR` 且忽略 Bot 用户；`refresh` 以评论所在 PR 为 focus 入队 rescan，`dequeue` 入队 `DequeuePR` 任务；
-   - 其他事件做 `repos` 表 upsert 并把 `repo#rescan` 任务放入 `Dispatcher`；PR 相关事件附带 `FocusPR`（先扫描该 PR），`pull_request synchronize` 额外附带 `NewCommitPR`。
+   - `issue_comment` 事件解析 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue`，只接受 `OWNER` / `MEMBER` / `COLLABORATOR` 且忽略 Bot 用户；`refresh` 以评论所在 PR 为 focus 入队 rescan，`dequeue` / `requeue` 分别入队 `DequeuePR` / `RequeuePR` 任务；
+   - 其他事件做 `repos` 表 upsert 并把 `repo#rescan` 任务放入 `Dispatcher`；PR 相关事件附带 `FocusPR`（只扫描该 PR），`pull_request synchronize` 额外附带 `NewCommitPR`；`check_run` 只处理 `completed` 动作。
 
 2. **Dispatcher / worker**（`server.go`）
    - 条件变量任务队列，按 key 去重：同一 key 等待中只保留一个；执行中再次入队会记录 rerun，执行完后补跑一次；
@@ -56,8 +56,8 @@ internal/
 3. **仓库级 Rescan**（`engine.go`）
    - 获取该仓库 installation 的 REST/GraphQL client；
    - 读取并缓存 `.github/maintenance-bot.yml`：按仓库默认分支 commit SHA 缓存（内存 + `repo_configs` 表），push 到默认分支会更新 `repos.default_branch_sha` 并使缓存失效；SHA 不变时不会重复请求 Contents API；
-   - 列出所有 open PR（按 PR 号升序）；若事件带 `FocusPR` 则把该 PR 放到扫描队列最前，再按 PR 号处理其余 open PR；
-   - 每个 PR 使用按扫描顺序递增的 `enqueued_at` 写入 `queue_entries`（同一批次内先扫描的 PR 先入队，重启后队列顺序仍来自数据库）；
+   - 若事件带 `FocusPR`，只处理该 PR（并清除该 PR 的旧 failed block），然后继续处理队列；否则列出所有 open PR（按 PR 号升序）全量处理；
+   - 队列扫描不请求全仓库 PR 列表；全量扫描中每个 PR 使用按扫描顺序递增的 `enqueued_at` 写入 `queue_entries`（同一批次内先扫描的 PR 先入队，重启后队列顺序仍来自数据库）；
    - 逐个执行 `processPR(..., runQueues=false)`：
      - 重新拉取 PR 最新状态；
      - 构建 `PRState`；
@@ -65,10 +65,11 @@ internal/
      - 求值所有规则（`rules.EvaluateRules` 生成结果树）；
      - 如果 PR 修改了 `.github/maintenance-bot.yml`，用 `rules.ParseConfig` 校验 head 上的新配置文件并更新 `Configuration` check run；配置非法时阻止入队/合并；
      - 创建/更新名为 `Summary` 的 check run，把每条规则和每个条件的匹配情况写进 check 详情页；
-     - 读取分支 ruleset 的 `allowed_merge_methods` / `required_approving_review_count`（带 30 秒内存缓存，权限不足时回退为空要求）；
+     - 直接请求分支 rules API 原始 JSON，解析 `allowed_merge_methods` / `required_approving_review_count` / code owner / required reviewers / review thread resolution / required status checks / `require_extra_approval_for_unattributed_changes`（带 30 秒内存缓存，权限不足时回退为空要求）；
      - 执行 label action；
-     - draft、配置非法或 ruleset 审批不足时阻止入队/合并（已入队的会移除并更新 `Merge Queue` check）；否则入队 queue 或直接 merge，并更新 `Merge Queue` check 状态；
-   - 所有 open PR 评估完后统一执行 `processQueues`，确保一次触发能发现并加入所有符合条件的 PR。
+     - draft、配置非法或 ruleset 要求不满足时阻止入队/合并（已入队的会移除并更新 `Merge Queue` check）；否则入队 queue 或直接 merge，并更新 `Merge Queue` check 状态；
+     - 若 `queue_blocks` 存在同一 head SHA 的失败记录，则跳过自动重新入队并在 `Merge Queue` check 显示 `Blocked`，直到新 commit、该 PR 的事件或手动 `requeue`；
+   - PR 相关事件只评估目标 PR，仓库级事件/空闲扫描会评估所有 open PR；评估完后统一执行 `processQueues`，确保符合条件的 PR 已入队再处理队头。
 
 4. **定时扫描与 push**
    - `RunScanner` 每分钟查询 `repos` 中 `updated_at <= now - SCAN_INTERVAL`（默认 2 小时）的空闲仓库，enqueue 带 `RefreshDefaultBranch` 的 rescan；webhook 事件会保证仓库 `updated_at` 刷新，活跃仓库由事件即时触发扫描，只有空闲仓库才走定时兜底；`Rescan` 开始时刷新 `updated_at`，避免空闲仓库被每分钟重复入队；
@@ -160,8 +161,9 @@ type Condition interface {
     - `CommitsBehind > 0` → `UpdateBranch` 把 base 合并进 head，然后返回等待新 CI；失败则出队并更新 `Merge Queue` check；
     - mergeable 且条件满足 → 解析队列规则 `merge_method`（为空时使用 branch ruleset 允许的方法）并合并；合并成功清理 `queued_label`，合并失败出队并记录原因，继续处理下一个；
     - 条件不满足：若引用的 check 有 failure → 出队；若 pending/missing → 更新 `Merge Queue` check 并等待；否则（确定不满足）→ 出队；
-  - 出队时删除队列表记录、移除 `queued_label`、添加 `dequeued_label`，并更新 `Merge Queue` check 的原因；
+  - 出队时删除队列表记录、写入 `queue_blocks`、移除 `queued_label`、添加 `dequeued_label`，并更新 `Merge Queue` check 的原因；
   - 每轮最多迭代 50 次，避免异常情况下无限循环。
+- 仓库级并发保护使用数据库表 `repo_locks`（10 分钟 TTL 的租约，进程崩溃后自动过期），多实例部署时同一仓库同一时间只有一个 worker 处理；`store == nil` 的单元测试回退到进程内互斥锁；
 - 所有 check run（Summary / Configuration / Merge Queue）通过 `check_runs` 表记录的单 `(repo, head_sha, name)` ID 做 upsert：首次创建，后续同一 head commit 使用 `UpdateCheckRun` 更新，不重复创建。
 
 ## 测试与检查
@@ -176,7 +178,7 @@ golangci-lint run
 
 - `internal/rules` 是规则引擎的核心测试覆盖区域（当前约 90%），覆盖运算符、嵌套逻辑、glob/正则、check 状态、列表/计数条件、时间条件、配置校验和限制（`ParseConfig` 使用 yaml KnownFields 严格解析，未知字段/action 会报错）；
 - `internal/migrate` 测试旧配置转换、锚点/正则/取反、转换结果通过 `rules.ParseConfig` 校验以及错误情况；
-- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队、Dispatcher 去重/rerun、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset 要求（merge method/审批/review thread/required status checks/required reviewers）、`refresh`/`dequeue`/`requeue` 评论命令、默认分支无配置时的 PR 配置校验、默认分支 SHA 刷新和迁移 PR 创建；
+- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队（check_run 仅 completed）、Dispatcher 去重/rerun、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset 要求（merge method/审批/review thread/required status checks/required reviewers/extra approval）、`refresh`/`dequeue`/`requeue` 评论命令、默认分支无配置时的 PR 配置校验、默认分支 SHA 刷新和迁移 PR 创建；`internal/store` 测试覆盖 queue block、仓库锁、空闲仓库查询和清理；
 - `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery/config cache/check run 记录读写。
 
 ## 修改指南

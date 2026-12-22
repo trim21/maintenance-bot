@@ -81,15 +81,23 @@ Bot 会在 PR 的当前 head commit 上创建或更新名为 `Merge Queue` 的 c
 - `Not queued` / `Not merged`：规则匹配但被 draft、配置校验或分支 ruleset 审批要求阻止；
 - `Merged`：已从队列或直接合并。
 
-Bot 会读取仓库分支 ruleset 的 `allowed_merge_methods` 和 `required_approving_review_count`：队列规则未显式设置 `merge_method` 时，使用 ruleset 允许的方法；显式配置了不被允许的方法、或缺少 ruleset 要求的审批时，会在 `Merge Queue` check 中说明原因并阻止合并。
+Bot 会读取仓库分支 ruleset 的要求并在合并前校验：
+
+- `allowed_merge_methods`：队列规则未显式设置 `merge_method` 时，使用 ruleset 允许的方法；显式配置了不被允许的方法时阻止合并；
+- `required_approving_review_count`：审批数不足时阻止入队/合并；
+- code owner review、required reviewers、`required_review_thread_resolution`：review thread 未全部解决或 review decision 未通过时阻止；
+- `required_status_checks`：同名 check 有任意一个 success/neutral/skipped 即满足，失败或仍在等待时阻止；
+- `require_extra_approval_for_unattributed_changes`：GitHub 返回 review decision 为 `REVIEW_REQUIRED` 时要求额外审批。
+
+不满足时会在 `Merge Queue` check 中说明原因并阻止合并；require deployments/signatures/workflows 等无法在 Bot 侧完整判定的 ruleset 规则仍由 GitHub merge API 兜底，失败时出队并记录原因。
 
 ## 手动命令
 
 在 PR 评论中发送以下命令（需要评论者是仓库 OWNER / MEMBER / COLLABORATOR）：
 
-- `@maintenance-bot refresh`：以当前 PR 为先，重新扫描并评估该仓库的 PR；
+- `@maintenance-bot refresh`：重新扫描并评估当前 PR，然后继续处理队列；
 - `@maintenance-bot dequeue`：把当前 PR 移出合并队列；
-- `@maintenance-bot requeue`：移除当前 PR 的 `dequeued_label` 并重新扫描评估，用于修复问题或确认 CI 恢复后重新入队。
+- `@maintenance-bot requeue`：移除当前 PR 的 `dequeued_label` 和失败记录并重新扫描评估，用于修复问题或确认 CI 恢复后重新入队。
 
 App 需要订阅 `issue_comment` 事件。
 
@@ -227,12 +235,14 @@ pull_request_rules:
   4. 规则条件重新满足、PR mergeable 且满足分支 ruleset 合并方式时，按规则配置或 ruleset 允许的 `merge_method` 合并，继续处理下一个 PR；
   5. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等（不会自动超时；可以用 `@maintenance-bot dequeue` 手动移出卡住的队头）；如果 check 失败或条件确定不满足，出队并处理下一个；
   6. merge API 失败时会出队并在 `Merge Queue` check 中显示具体错误，避免队头永久阻塞；
-- 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`。
+- 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`；
+- 出队时会把当前 head SHA 和原因记录到数据库，空闲扫描不会在同一个 head SHA 上反复自动入队/失败；新的 commit、针对该 PR 的事件或 `@maintenance-bot requeue` 会清除记录并重试。
 
 队列顺序与扫描：
 
 - 队列顺序按“第一次发现该 PR 满足条件”的先后排列；同一批扫描中按扫描顺序入队；
-- 与具体 PR 相关的事件（`pull_request`、`pull_request_review`、`check_run` 等）会先扫描该事件对应的 PR，再按 PR 号扫描其他 open PR；仓库级事件（push、status、定时扫描等）直接按 PR 号从小到大扫描 open PR；
+- 与具体 PR 相关的事件（`pull_request`、`pull_request_review`、`check_run completed` 等）只重新扫描该事件对应的 PR，然后继续处理队列，不会触发全仓库 open PR 扫描；
+- 仓库级事件（push 到默认分支、status 事件、定时空闲扫描等）按 PR 号从小到大扫描所有 open PR；`check_run` 只处理 `completed` 动作；
 - 扫描顺序会转换为数据库中的入队时间顺序写入 `queue_entries`，队列处理时每步都从数据库读取队头，重启不丢失且不依赖进程内状态。
 
 当前限制：
