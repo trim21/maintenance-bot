@@ -4,7 +4,27 @@
 
 ## 1. 注册 GitHub App
 
-在 GitHub 的 Developer settings 创建一个 GitHub App（一个进程只对应一个 GitHub App；多个 App 请分别部署）。
+在 GitHub 的 [Developer settings](https://github.com/settings/apps/new) 创建一个 GitHub App（一个进程只对应一个 GitHub App；多个 App 请分别部署）。
+
+以下用 `https://<host>` 表示部署后 GitHub 可以访问的公网基址（必须是外网可达的 HTTPS 地址；服务固定使用 `/`、`/setup`、`/webhook` 路径，反向代理不要把路径前缀重写掉）。
+
+### 创建页面字段
+
+| 页面字段 | 填写值 | 说明 |
+| --- | --- | --- |
+| GitHub App name | `maintenance-bot`（任意） | 页面会根据名称生成 slug；如果名称不同，记得把环境变量 `GITHUB_APP_SLUG` 改成实际 slug |
+| Homepage URL | `https://<host>/` | 服务的首页，显示安装按钮 |
+| Identifying and authorizing users -> Redirect URI | 留空 | 本项目不使用 GitHub OAuth 用户授权，不需要回调地址。如果页面强制要求填写，可填 `https://<host>/setup`；**不要**勾选 `Request user authorization (OAuth) during installation`，也不要启用 `Enable Device Flow` |
+| Allow wildcard matching | 不勾选 | 不使用 OAuth Redirect URI 通配 |
+| Expire user authorization tokens | 不勾选 | 不使用用户授权 token |
+| Post installation -> Setup URL | `https://<host>/setup` | 安装完成后展示安装结果和下一步提示 |
+| Redirect on update | 勾选（推荐） | 安装仓库增减/权限更新后重新回到 `/setup` 页面 |
+| Webhook -> Active | 勾选 | 启用 webhook |
+| Webhook URL | `https://<host>/webhook` | GitHub 事件推送地址 |
+| Webhook Secret | 随机字符串 | 必须与环境变量 `GITHUB_WEBHOOK_SECRET` 完全一致；建议用 `openssl rand -hex 32` 之类的方式生成 |
+| Where can this GitHub App be installed? | 按需选择 | 只给自己用选 `Only on this account`；允许其他用户/组织安装选 `Any account` |
+
+`/setup` 会读取 GitHub 附加的 `installation_id` 并展示安装结果；不需要自建 OAuth 登录或用户后台。README、首页或其他渠道可以直接放 GitHub App 安装链接 `https://github.com/apps/<GITHUB_APP_SLUG>/installations/new` 引导用户到 GitHub 完成安装。
 
 ### 权限
 
@@ -19,30 +39,31 @@
 | Commit statuses | Read | 读取 commit status |
 | Metadata | Read | GitHub App 必需基础权限 |
 
-如果 App 有权限读取仓库 ruleset（分支规则 API），Bot 会读取 allowed merge methods、required approving review count、code owner / required reviewers、review thread resolution、required status checks 和 extra approval for unattributed changes 作为队列/合并前置条件；没有权限时记录日志并回退为只按配置条件和 GitHub 合并 API 行为处理。
+如果需要让 Bot 前置校验分支 ruleset（allowed merge methods、required approving review count、code owner / required reviewers、review thread resolution、required status checks、extra approval for unattributed changes），还需要授予读取仓库分支规则 API 的权限（GitHub App 的 Repository permissions 中开启 `Administration: Read` 通常涵盖该 API；不同账户的可用权限以 GitHub 页面为准）。没有该权限或 API 返回 403/404 时，Bot 会记录日志并降级为只按配置条件和 GitHub 合并 API 行为处理。
 
 ### Webhook 与事件
 
-- **Webhook URL**：`https://<host>/webhook`
-- **Webhook secret**：随机字符串，配置到环境变量 `GITHUB_WEBHOOK_SECRET`
-- 订阅事件：
-  - `pull_request`
-  - `pull_request_review`
-  - `check_run`
-  - `status`
-  - `push`
-  - `issue_comment`（用于 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue` 手动命令）
-  - `installation`（安装创建/删除时同步或清理仓库）
-  - `installation_repositories`（给已有安装添加/移除仓库时同步或清理仓库）
-- 事件由 GitHub 自动推送到 App 的 webhook URL，不需要为每个仓库单独创建 webhook。
-- 安装创建或新增仓库时，Bot 会通过 installation API 拉取仓库列表写入 `repos` 表并触发 rescan；卸载或移除仓库时清理对应 `repos`、队列、配置缓存和 check run 记录。即使没有收到安装事件，仓库第一次发生其他订阅事件时也会被写入 `repos` 表。
+在创建页面的 `Subscribe to events` 中至少勾选：
 
-### Setup URL 与安装引导
+- `pull_request`
+- `pull_request_review`
+- `check_run`
+- `status`
+- `push`
+- `issue_comment`（用于 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue` 手动命令）
+- `installation`（安装创建/删除时同步或清理仓库）
+- `installation_repositories`（给已有安装添加/移除仓库时同步或清理仓库）
 
-- **Setup URL**：`https://<host>/setup`
-- 服务提供 `GET /` 首页，显示 “Install on GitHub” 按钮，链接为 `https://github.com/apps/<GITHUB_APP_SLUG>/installations/new`；
-- 服务提供 `GET /setup`，接收 `installation_id` 并展示安装结果和下一步添加配置文件的提示；
-- 不需要自建 OAuth 登录或用户后台。README、首页或其他渠道可以直接放 GitHub App 安装链接引导用户到 GitHub 完成安装。
+事件由 GitHub 自动推送到 App 的 webhook URL，不需要为每个仓库单独创建 webhook。安装创建或新增仓库时，Bot 会通过 installation API 拉取仓库列表写入 `repos` 表并触发 rescan；卸载或移除仓库时清理对应 `repos`、队列、配置缓存和 check run 记录。即使没有收到安装事件，仓库第一次发生其他订阅事件时也会被写入 `repos` 表。
+
+### 创建后保存凭据
+
+1. 在 App 的 **General** 页面记录 **App ID**，填到环境变量 `GITHUB_APP_ID`；
+2. 在 **Private keys** 区域点击 **Generate a private key**，下载 `.pem` 文件，把内容填到环境变量 `GITHUB_APP_PRIVATE_KEY`（也可以放 base64 编码后的内容）；
+3. 记录 App URL 中的 slug（`https://github.com/apps/<slug>`），填到 `GITHUB_APP_SLUG`；
+4. 将上面填写的 **Webhook Secret** 放到 `GITHUB_WEBHOOK_SECRET`；
+5. 到 App 的 **Install App** 页面把 App 安装到目标仓库（或在服务首页点击安装按钮）；
+6. 确认服务公网能通过 HTTPS 访问 `/healthz`，并且 GitHub 的 webhook 投递（App 的 **Advanced** 页面）没有非 2xx 响应。
 
 ### 多用户 / 多 installation
 
