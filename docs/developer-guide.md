@@ -40,13 +40,12 @@ internal/
     migrate_test.go        转换器测试
   store/                   数据库层（SQLite / PostgreSQL，ent）
     store.go               Open/DSN 解析、repo、queue、delivery、queue block、lock 操作
-    migrate_legacy.go      旧 SQLite 文件一次性迁移到新 schema
     json.go                兼容旧 job payload 中 Repo 的 Unix 秒时间字段
     dashboard.go           dashboard 只读查询：按 owner 过滤 repos/queue/blocks、列出 jobs
     jobs.go                持久化 job 队列、AcceptWebhook 事务、claim/lease/retry
     ent/schema/            ent schema 定义；ent/ 下为生成代码
     jobs_test.go           持久化 job 与事务恢复测试
-    store_test.go          存储、时区往返与旧库迁移测试
+    store_test.go          存储、时区往返与旧 payload 解码测试
 ```
 
 ## 事件处理流程
@@ -174,7 +173,7 @@ type Condition interface {
 - 到期仓库在仓库锁内通过 App installation token 创建迁移分支、转换/校验配置、删除旧 `.github/mergify.yml` 并创建 PR；分支优先 `ci/maintenance-bot-migrate-config`，冲突时回退 `maintenance-bot/migrate-config`。
 - 状态保存在 `repos.migration_*`：`not_created` / `creating` / `open` / `merged` / `closed` / `failed` / `skipped`；`open` 定期刷新，`merged`/`closed`/`failed`/`skipped` 为终态，用户关闭的 PR 不会自动重建，配置转换等永久错误进入 `failed`，权限/临时 GitHub 错误回到 `not_created` 并按 1 小时重试。
 - 存储层使用 ent 管理 schema；所有时间列是 ent `field.Time`：PostgreSQL 映射为 `timestamptz`，SQLite 由 modernc 驱动以 `_timezone=UTC&_time_format=sqlite` 归一化为 UTC `datetime`。应用层直接读写 `time.Time`，不要求调用方手动转 UTC，读取只保证时间点一致。
-- 默认 SQLite 路径改为 `data/maintenance-bot.v2.db`；启动时若发现同目录旧默认文件 `maintenance-bot.db` 且新文件不存在，会在临时文件上建新 schema 并一次性迁移旧表数据（旧库 int64 秒/纳秒按各表语义转换为 `time.Time`），成功后保留旧文件。显式自定义路径或 PostgreSQL 遇到旧 schema 会直接报错，不做自动迁移。
+- 默认 SQLite 路径为 `data/maintenance-bot.v2.db`；PostgreSQL 遇到旧 schema 会直接报错，不做自动迁移。
 - 修改 schema 后重新生成 ent 代码：`go run entgo.io/ent/cmd/ent generate --target ./internal/store/ent --feature sql/upsert --feature sql/lock --feature sql/modifier --feature sql/execquery ./internal/store/ent/schema`。
 
 ## Action 执行与队列状态机（`engine.go`）
@@ -212,7 +211,7 @@ golangci-lint run
 - `internal/rules` 是规则引擎的核心测试覆盖区域（当前约 90%），覆盖运算符、嵌套逻辑、glob/正则、check 状态、列表/计数条件、时间条件、配置校验和限制（`ParseConfig` 使用 yaml KnownFields 严格解析，未知字段/action 会报错）；
 - `internal/migrate` 测试旧配置转换、锚点/正则/取反、转换结果通过 `rules.ParseConfig` 校验以及错误情况；
 - `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队（check_run 仅 completed）、Dispatcher 去重/rerun、持久化 job worker 重试/完成、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset 要求（merge method/审批/review thread/required status checks/required reviewers/extra approval）、`refresh`/`dequeue`/`requeue` 评论命令、默认分支无配置时的 PR 配置校验、默认分支 SHA 刷新和迁移 PR 创建；`internal/store` 测试覆盖 AcceptWebhook 原子事务/去重回滚、job claim/lease/retry/recovery、queue block、仓库锁、空闲仓库查询和清理；
-- `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery/config cache/check run 记录读写、跨时区时间点往返、旧 SQLite 文件一次性迁移和旧 job payload 解码。
+- `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery/config cache/check run 记录读写、跨时区时间点往返和旧 job payload 解码。
 
 ## 修改指南
 
