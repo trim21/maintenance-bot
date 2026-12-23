@@ -29,7 +29,7 @@ var dashboardFuncs = template.FuncMap{
 
 var dashboardTemplates = template.Must(template.New("dashboard").Funcs(dashboardFuncs).ParseFS(dashboardTemplateFS, "templates/*.html"))
 
-func (d *dashboard) handleStyle(w http.ResponseWriter, r *http.Request) {
+func handleStyle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
