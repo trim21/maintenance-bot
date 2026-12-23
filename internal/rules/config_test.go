@@ -321,6 +321,9 @@ func TestEvaluateRulesAndRenderSummary(t *testing.T) {
 	if evals[0].Result.Matched {
 		t.Fatal("conflict rule should not match (state has no conflict)")
 	}
+	if len(evals[2].Implicit) != 1 || !evals[2].Implicit[0].Matched {
+		t.Fatalf("automatic merge implicit conditions = %+v", evals[2].Implicit)
+	}
 	st.Conflict = true
 	st.HeadBranch = "feature/fix"
 	st.CreatedAt = st.Now.Add(-time.Hour)
@@ -354,10 +357,14 @@ func TestEvaluateRulesAndRenderSummary(t *testing.T) {
 		"- [x] any of:",
 		"- [x] `base == master`",
 		"- [x] `commits-behind == 0`",
+		"- [ ] `not(conflict)` (implicit)",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)
 		}
+	}
+	if got := strings.Count(summary, "(implicit)"); got != 2 {
+		t.Fatalf("implicit condition count = %d, want 2:\n%s", got, summary)
 	}
 }
 

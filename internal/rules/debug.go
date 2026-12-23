@@ -12,17 +12,25 @@ type ConditionResult struct {
 }
 
 type RuleEvaluation struct {
-	Rule   PullRequestRule
-	Result ConditionResult
+	Rule     PullRequestRule
+	Result   ConditionResult
+	Implicit []ConditionResult
 }
 
 func EvaluateRules(cfg *Config, st *PRState) []RuleEvaluation {
 	evals := make([]RuleEvaluation, 0, len(cfg.PullRequestRules))
 	for _, rule := range cfg.PullRequestRules {
-		evals = append(evals, RuleEvaluation{
+		ev := RuleEvaluation{
 			Rule:   rule,
 			Result: EvaluateCondition(rule.Conditions, st),
-		})
+		}
+		if rule.Actions.Queue != nil || rule.Actions.Merge != nil {
+			ev.Implicit = append(ev.Implicit, ConditionResult{
+				Matched: !st.Conflict,
+				Text:    "not(conflict)",
+			})
+		}
+		evals = append(evals, ev)
 	}
 	return evals
 }
@@ -81,6 +89,9 @@ func RenderSummary(evals []RuleEvaluation) (title, summary string) {
 		} else {
 			renderConditionResult(&b, ev.Result, 0)
 		}
+		for _, child := range ev.Implicit {
+			renderImplicitConditionResult(&b, child, 0)
+		}
 		_, _ = b.WriteString("\n")
 	}
 	title = fmt.Sprintf("%d rules evaluated, %d matched", len(evals), matchedRules)
@@ -117,6 +128,14 @@ func describeActions(actions Actions) string {
 }
 
 func renderConditionResult(b *strings.Builder, res ConditionResult, depth int) {
+	renderConditionResultWithSuffix(b, res, depth, "")
+}
+
+func renderImplicitConditionResult(b *strings.Builder, res ConditionResult, depth int) {
+	renderConditionResultWithSuffix(b, res, depth, " (implicit)")
+}
+
+func renderConditionResultWithSuffix(b *strings.Builder, res ConditionResult, depth int, suffix string) {
 	indent := strings.Repeat("  ", depth)
 	mark := "[ ]"
 	if res.Matched {
@@ -131,5 +150,5 @@ func renderConditionResult(b *strings.Builder, res ConditionResult, depth int) {
 	}
 	text := strings.ReplaceAll(res.Text, "\n", " ")
 	text = strings.ReplaceAll(text, "`", "'")
-	fmt.Fprintf(b, "%s- %s `%s`\n", indent, mark, text)
+	fmt.Fprintf(b, "%s- %s `%s`%s\n", indent, mark, text, suffix)
 }
