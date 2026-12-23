@@ -230,6 +230,7 @@ SQLite 默认单连接（WAL、busy_timeout），适合单实例部署；默认�
 
 ## 6. 安全与限额
 
+- `check[...]` 条件只按 check 名称匹配，不校验 check 的来源 workflow 或 App，且同名结果任意一个 `success` 即满足；Bot 不会因为 PR 修改或新增 `.github/workflows/*` 而额外拦截。依赖 check 门禁自动合并时，需要由仓库通过分支保护/ruleset、CODEOWNERS 或 GitHub Actions 的 fork workflow 审批设置保护 CI 定义，并保证被引用的 check 名称在全仓库唯一；
 - 配置来自租户仓库，按不可信输入处理：
   - 配置大小上限 64 KiB、规则数上限 200、单规则条件数上限 100、嵌套深度上限 16；
   - 条件只解析成受控的 `Condition` 树；
