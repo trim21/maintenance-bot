@@ -227,6 +227,9 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
+	if dash := newDashboard(s.cfg, s.store, s.engine); dash != nil {
+		dash.register(mux)
+	}
 	return mux
 }
 

@@ -4,7 +4,8 @@
 
 - 按仓库配置自动打 / 删 / 切换 label；
 - 按条件自动合并 PR（merge / squash / rebase）；
-- 自己实现的串行 merge queue（不依赖 GitHub 原生 merge queue）。
+- 自己实现的串行 merge queue（不依赖 GitHub 原生 merge queue）；
+- 内置 `/dashboard` 只读页面，用 GitHub App OAuth 登录后按仓库 owner 查看队列、jobs 和 PR 规则调试。
 
 ## 文档导航
 

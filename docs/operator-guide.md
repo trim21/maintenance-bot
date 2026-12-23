@@ -14,9 +14,9 @@
 | --- | --- | --- |
 | GitHub App name | `maintenance-bot`（任意） | 页面会根据名称生成 slug；如果名称不同，记得把环境变量 `GITHUB_APP_SLUG` 改成实际 slug |
 | Homepage URL | `https://<host>/` | 服务的首页，显示安装按钮 |
-| Identifying and authorizing users -> Redirect URI | `https://<host>/setup` |  GitHub 创建页面要求至少填写一个 Redirect URI（留空会报 `at least one callback URL is required`）。本项目不使用 GitHub OAuth 用户授权，这个地址不会参与授权流程，填 `/setup` 即可；如果希望回调落到首页，也可以填 `https://<host>/`。**不要**勾选 `Request user authorization (OAuth) during installation`，也不要启用 `Enable Device Flow` |
+| Identifying and authorizing users -> Redirect URI | `https://<host>/oauth` | GitHub 创建页面要求至少填写一个 Redirect URI（留空会报 `at least one callback URL is required`）。dashboard 复用 GitHub App 自带的 OAuth 用户授权登录，回调固定走 `/oauth`（默认部署地址为 `https://maintenance-bot.trim21.me/oauth`，可用 `DASHBOARD_OAUTH_REDIRECT_URL` 覆盖）。不需要另建 OAuth App；不要启用 `Enable Device Flow` |
 | Allow wildcard matching | 不勾选 | 不使用 OAuth Redirect URI 通配 |
-| Expire user authorization tokens | 不勾选 | 不使用用户授权 token |
+| Expire user authorization tokens | 不勾选 | 服务端不持久化用户 access token；不勾选可避免不必要的 token 过期设置 |
 | Post installation -> Setup URL | `https://<host>/setup` | 安装完成后展示安装结果和下一步提示 |
 | Redirect on update | 勾选（推荐） | 安装仓库增减/权限更新后重新回到 `/setup` 页面 |
 | Webhook -> Active | 勾选 | 启用 webhook |
@@ -24,7 +24,7 @@
 | Webhook Secret | 随机字符串 | 必须与环境变量 `GITHUB_WEBHOOK_SECRET` 完全一致；建议用 `openssl rand -hex 32` 之类的方式生成 |
 | Where can this GitHub App be installed? | 按需选择 | 只给自己用选 `Only on this account`；允许其他用户/组织安装选 `Any account` |
 
-`/setup` 会读取 GitHub 附加的 `installation_id` 并展示安装结果；不需要自建 OAuth 登录或用户后台。README、首页或其他渠道可以直接放 GitHub App 安装链接 `https://github.com/apps/<GITHUB_APP_SLUG>/installations/new` 引导用户到 GitHub 完成安装。
+`/setup` 会读取 GitHub 附加的 `installation_id` 并展示安装结果；`/oauth` 用于 dashboard 的 GitHub OAuth 回调。README、首页或其他渠道可以直接放 GitHub App 安装链接 `https://github.com/apps/<GITHUB_APP_SLUG>/installations/new` 引导用户到 GitHub 完成安装。
 
 ### 权限
 
@@ -62,15 +62,17 @@
 2. 在 **Private keys** 区域点击 **Generate a private key**，下载 `.pem` 文件，挂载进容器并通过 `GITHUB_APP_PRIVATE_KEY_FILE` 指定路径（推荐，例如 `/run/secrets/github-app.pem`）；也可以把 PEM 内容或 base64 编码后的 PEM 放到 `GITHUB_APP_PRIVATE_KEY`；
 3. 记录 App URL 中的 slug（`https://github.com/apps/<slug>`），填到 `GITHUB_APP_SLUG`；
 4. 将上面填写的 **Webhook Secret** 放到 `GITHUB_WEBHOOK_SECRET`；
-5. 到 App 的 **Install App** 页面把 App 安装到目标仓库（或在服务首页点击安装按钮）；
-6. 确认服务公网能通过 HTTPS 访问 `/healthz`，并且 GitHub 的 webhook 投递（App 的 **Advanced** 页面）没有非 2xx 响应。
+5. 在 **General** 页面复制 **Client ID** 填到 `GITHUB_CLIENT_ID`（代码默认值为 `Iv23liLCej2V68rcJYXk`），并生成 **Client secret** 填到 `GITHUB_CLIENT_SECRET`；只有配置了 `GITHUB_CLIENT_SECRET` 才会启用 dashboard；
+6. 到 App 的 **Install App** 页面把 App 安装到目标仓库（或在服务首页点击安装按钮）；
+7. 确认服务公网能通过 HTTPS 访问 `/healthz`，并且 GitHub 的 webhook 投递（App 的 **Advanced** 页面）没有非 2xx 响应。
 
 ### 多用户 / 多 installation
 
 - 同一个 GitHub App 可以被多个用户/组织安装，每个 installation 有独立的 `installation_id`；
 - 每个事件都带 `installation.id`，服务按 installation 换取并缓存短期 token，不同 installation 的权限互相隔离；
 - `repos` 表记录仓库对应的 `installation_id`，读取配置、抓取 PR 状态和定时扫描都使用该 installation token；
-- 同一进程只需要配置一套 App 凭据；多个 GitHub App 建议分开部署。
+- 同一进程只需要配置一套 App 凭据；多个 GitHub App 建议分开部署；
+- dashboard 按登录 GitHub 用户的 login 与仓库 `owner` 匹配做数据隔离：用户只能看到 owner 为自己的仓库及其队列、阻塞原因、jobs 和 PR 规则调试结果。
 
 ## 2. 构建与镜像
 
@@ -135,7 +137,21 @@ docker run -d --name maintenance-bot \
 | `MIGRATION_WEEKS` | `20` | 自动迁移窗口的周数；默认从 `2026-12-20` 起 20 周内完成 |
 | `CONFIG_PATH` | `.github/maintenance-bot.yaml` | 仓库内配置文件路径 |
 | `GITHUB_APP_SLUG` | `maintenance-bot` | 首页安装链接使用的 GitHub App slug |
+| `GITHUB_CLIENT_ID` | `Iv23liLCej2V68rcJYXk` | GitHub App 的 OAuth Client ID |
+| `GITHUB_CLIENT_SECRET` | 未设置时禁用 dashboard | GitHub App 的 OAuth Client secret |
+| `DASHBOARD_OAUTH_REDIRECT_URL` | `https://maintenance-bot.trim21.me/oauth` | dashboard OAuth 回调地址，必须与 GitHub App 的 Redirect URI 一致 |
+| `DASHBOARD_SESSION_SECRET` | 回退到 `GITHUB_CLIENT_SECRET` | dashboard session cookie 的 HMAC 签名密钥 |
 | `GITHUB_TOKEN` / `GH_TOKEN` | 仅 CLI 模式必填 | CLI 模式使用的个人 GitHub token |
+
+### Dashboard
+
+配置 `GITHUB_CLIENT_SECRET` 后服务会注册只读 dashboard：
+
+- `/dashboard`：当前 GitHub 用户 owner 的仓库与迁移状态、合并队列、队列阻塞原因、jobs 与失败信息；
+- `/dashboard/pr?repo=owner/name&pr=123`：只读评估该 PR 的规则和条件匹配明细，不修改 label、不合并、不创建 check run；
+- `/dashboard/login`：跳转 GitHub App OAuth 登录；`/oauth` 为回调地址；`/dashboard/logout` 清除登录状态。
+
+未登录访问会跳转到 `/dashboard/login`；访问非本人 owner 的仓库会返回 403。session cookie 有效期为 7 天，设置了 `HttpOnly` 和 `SameSite=Lax`，在 HTTPS 或反向代理传入 `X-Forwarded-Proto: https` 时带 `Secure`。
 
 ## CLI 模式（使用个人 GitHub token）
 
@@ -216,6 +232,7 @@ SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。Postgre
   - 正则和 glob 在解析时编译成 RE2（线性时间），不会出现回溯爆炸；
   - check runs/statuses/reviews/review threads 分页都有上限；
 - webhook 请求有 5 MiB body 限制，并校验 `X-Hub-Signature-256` HMAC；
+- dashboard 使用 GitHub App OAuth 确认访问者身份，OAuth state 与 session cookie 都经过校验/HMAC 签名；所有数据按仓库 owner 过滤，PR 调试为只读操作；
 - 同一仓库的任务通过数据库仓库锁串行执行，避免并发合并/改标签冲突；锁有 10 分钟 TTL，进程异常退出后会自动过期；
 - 后台 job worker 与 HTTP server 目前在同一进程启动，但两者只通过数据库 `jobs` 表交接；后续可以直接拆成独立 worker 进程。worker 运行时会续租 job lease，失败按 15 秒起指数退避重试（最长 30 分钟），trigger 式重放依赖幂等收敛；
 - webhook 处理使用单个数据库事务写入 delivery、repo 与 job，事务失败返回 500 让 GitHub 重试；成功返回 200 前任务已经持久化，不会因进程重启丢失；

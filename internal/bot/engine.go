@@ -200,6 +200,32 @@ func (e *Engine) ProcessPR(ctx context.Context, repo *store.Repo, number int, ne
 	return e.processPR(ctx, repo, number, newCommit, true, time.Now())
 }
 
+type PRDebugResult struct {
+	Config      *rules.Config
+	State       *rules.PRState
+	Evaluations []rules.RuleEvaluation
+}
+
+func (e *Engine) DebugPR(ctx context.Context, repo *store.Repo, number int) (*PRDebugResult, error) {
+	cp, err := e.getClients(repo.InstallationID)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := e.loadConfig(ctx, cp.rest, repo)
+	if err != nil {
+		return nil, err
+	}
+	state, _, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, repo.Owner, repo.Name, number)
+	if err != nil {
+		return nil, err
+	}
+	return &PRDebugResult{
+		Config:      cfg,
+		State:       state,
+		Evaluations: rules.EvaluateRules(cfg, state),
+	}, nil
+}
+
 func (e *Engine) SyncInstallation(ctx context.Context, installationID int64) ([]store.Repo, error) {
 	cp, err := e.getClients(installationID)
 	if err != nil {

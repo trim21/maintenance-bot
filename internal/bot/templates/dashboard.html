@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>maintenance-bot dashboard</title>
+  <link rel="stylesheet" href="/dashboard/static/style.css">
+</head>
+<body>
+<header>
+  <nav><a href="/dashboard">Dashboard</a><a href="/dashboard/pr">PR debug</a></nav>
+  <nav><span class="muted">Signed in as <strong>{{.Login}}</strong></span><a href="/dashboard/logout">Logout</a></nav>
+</header>
+<main>
+<h1>maintenance-bot dashboard</h1>
+
+<h2>Repositories and migration</h2>
+{{if .Repos}}
+<table>
+<thead><tr><th>Repository</th><th>Default branch</th><th>Updated</th><th>Migration</th><th>Migration PR</th></tr></thead>
+<tbody>
+{{range .Repos}}
+<tr>
+  <td><a href="/dashboard/pr?repo={{.FullName}}"><code>{{.FullName}}</code></a></td>
+  <td>{{.DefaultBranch}}</td>
+  <td>{{.UpdatedAt}}</td>
+  <td>{{if .MigrationState}}{{.MigrationState}}{{else}}<span class="muted">-</span>{{end}}{{if .MigrationError}}<div class="fail">{{.MigrationError}}</div>{{end}}</td>
+  <td>{{if .MigrationPRURL}}<a href="{{safeURL .MigrationPRURL}}">PR #{{.MigrationPRNumber}}</a>{{else if .MigrationPRNumber}}PR #{{.MigrationPRNumber}}{{else}}<span class="muted">-</span>{{end}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p class="empty">No repositories owned by this GitHub account.</p>{{end}}
+
+<h2>Merge queues</h2>
+{{if .Queues}}
+<table>
+<thead><tr><th>Repository</th><th>Queue</th><th>PR</th><th>Enqueued at</th></tr></thead>
+<tbody>
+{{range .Queues}}
+<tr><td><code>{{.Repo}}</code></td><td>{{.Queue}}</td><td>#{{.PR}}</td><td>{{.EnqueuedAt}}</td></tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p class="empty">No queued pull requests.</p>{{end}}
+
+<h2>Queue blocks</h2>
+{{if .Blocks}}
+<table>
+<thead><tr><th>Repository</th><th>PR</th><th>Head SHA</th><th>Reason</th><th>Updated</th></tr></thead>
+<tbody>
+{{range .Blocks}}
+<tr><td><code>{{.Repo}}</code></td><td>#{{.PR}}</td><td><code>{{.HeadSHA}}</code></td><td>{{.Reason}}</td><td>{{.UpdatedAt}}</td></tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p class="empty">No queue blocks.</p>{{end}}
+
+<h2>Jobs and recent failures</h2>
+{{if .Jobs}}
+<table>
+<thead><tr><th>Repository</th><th>Kind</th><th>PR</th><th>Status</th><th>Attempts</th><th>Available at</th><th>Updated</th><th>Last error</th></tr></thead>
+<tbody>
+{{range .Jobs}}
+<tr><td><code>{{.Repo}}</code></td><td>{{.Kind}}</td><td>{{if .PR}}#{{.PR}}{{else}}<span class="muted">-</span>{{end}}</td><td>{{.Status}}</td><td>{{.Attempts}}</td><td>{{.AvailableAt}}</td><td>{{.UpdatedAt}}</td><td>{{if .LastError}}<span class="fail">{{.LastError}}</span>{{else}}<span class="muted">-</span>{{end}}</td></tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p class="empty">No active jobs.</p>{{end}}
+</main>
+</body>
+</html>
