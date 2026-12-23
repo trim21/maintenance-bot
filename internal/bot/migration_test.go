@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/trim21/maintenance-bot/internal/rules"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
 
@@ -317,6 +318,171 @@ func TestRunMigrationTickSkipsExistingConfig(t *testing.T) {
 	}
 	if got.MigrationState != migrationStateSkipped || got.MigrationNextAttemptAt != 0 {
 		t.Fatalf("migration state = %+v", got)
+	}
+}
+
+func TestRunMigrationTickMigratesDeprecatedConfigSyntax(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	repo := store.Repo{FullName: "o/r", Owner: "o", Name: "r", InstallationID: 1, DefaultBranch: "master"}
+	if err := st.UpsertRepo(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testMigrationConfig()
+	now := migrationDueAt(repo.FullName, cfg).Add(time.Hour)
+	configContent := `pull_request_rules:
+  - name: automatic merge
+    conditions:
+      - label == ci:auto-merge
+      - base == master
+    actions:
+      merge:
+        method: squash
+`
+	var mu sync.Mutex
+	var updatedContent, updatedSHA, updatedBranch string
+	var prBody map[string]any
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r":
+			return jsonHTTPResponse(req, http.StatusOK, `{"full_name":"o/r","default_branch":"master","has_pull_requests":true}`), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls":
+			return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yaml":
+			encoded := base64.StdEncoding.EncodeToString([]byte(configContent))
+			body := fmt.Sprintf(`{"type":"file","name":"maintenance-bot.yaml","path":".github/maintenance-bot.yaml","sha":"cfgsha","encoding":"base64","content":%q,"size":%d}`, encoded, len(configContent))
+			return jsonHTTPResponse(req, http.StatusOK, body), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/branches/master":
+			return jsonHTTPResponse(req, http.StatusOK, `{"name":"master","commit":{"sha":"basesha"}}`), nil
+		case req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/git/ref/heads/"):
+			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+		case req.Method == http.MethodPost && req.URL.Path == "/repos/o/r/git/refs":
+			return jsonHTTPResponse(req, http.StatusCreated, `{"ref":"refs/heads/ci/maintenance-bot-migrate-config","object":{"sha":"basesha"}}`), nil
+		case req.Method == http.MethodPut && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yaml":
+			var body struct {
+				Content string `json:"content"`
+				SHA     string `json:"sha"`
+				Branch  string `json:"branch"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Errorf("decode update file: %v", err)
+			}
+			decoded, err := base64.StdEncoding.DecodeString(body.Content)
+			if err != nil {
+				t.Errorf("decode updated content: %v", err)
+			}
+			mu.Lock()
+			updatedContent = string(decoded)
+			updatedSHA = body.SHA
+			updatedBranch = body.Branch
+			mu.Unlock()
+			return jsonHTTPResponse(req, http.StatusOK, `{"content":{"name":"maintenance-bot.yaml"},"commit":{"sha":"newsha"}}`), nil
+		case req.Method == http.MethodPost && req.URL.Path == "/repos/o/r/pulls":
+			var body map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Errorf("decode pull request: %v", err)
+			}
+			mu.Lock()
+			prBody = body
+			mu.Unlock()
+			return jsonHTTPResponse(req, http.StatusCreated, `{"number":21,"html_url":"https://github.com/o/r/pull/21","state":"open","head":{"ref":"ci/maintenance-bot-migrate-config"},"base":{"ref":"master"}}`), nil
+		default:
+			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+		}
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
+	engine.tokenClient = &clientPair{rest: rest}
+	if err := engine.RunMigrationTick(ctx, now, cfg); err != nil {
+		t.Fatalf("RunMigrationTick: %v", err)
+	}
+	if _, err := rules.ParseConfig([]byte(updatedContent)); err != nil {
+		t.Fatalf("updated config invalid: %v\n%s", err, updatedContent)
+	}
+	if strings.Contains(updatedContent, "label ==") || !strings.Contains(updatedContent, `contains(labels, "ci:auto-merge")`) {
+		t.Fatalf("updated config not migrated:\n%s", updatedContent)
+	}
+	if updatedSHA != "cfgsha" || updatedBranch != migrationBranch {
+		t.Fatalf("update sha=%q branch=%q", updatedSHA, updatedBranch)
+	}
+	if prBody["title"] != migrationConfigPRTitle || prBody["head"] != migrationBranch || prBody["base"] != "master" {
+		t.Fatalf("pull request body = %+v", prBody)
+	}
+	got, err := st.GetRepo(ctx, repo.FullName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MigrationState != migrationStateOpen || got.MigrationPRNumber != 21 || got.MigrationBranch != migrationBranch {
+		t.Fatalf("repo migration state = %+v", got)
+	}
+}
+
+func TestRunMigrationTickSkipsUnmigratableConfigSyntax(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "invalid yaml", content: "pull_request_rules: ["},
+		{name: "already migrated", content: "pull_request_rules:\n  - name: merge\n    conditions:\n      - 'contains(labels, \"ci:auto-merge\")'\n    actions:\n      merge:\n        method: squash\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			repo := store.Repo{FullName: "o/r", Owner: "o", Name: "r", InstallationID: 1, DefaultBranch: "master"}
+			if err := st.UpsertRepo(ctx, repo); err != nil {
+				t.Fatal(err)
+			}
+			cfg := testMigrationConfig()
+			now := migrationDueAt(repo.FullName, cfg).Add(time.Hour)
+			var writes int
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch {
+				case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r":
+					return jsonHTTPResponse(req, http.StatusOK, `{"full_name":"o/r","default_branch":"master","has_pull_requests":true}`), nil
+				case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls":
+					return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+				case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/contents/.github/maintenance-bot.yaml":
+					encoded := base64.StdEncoding.EncodeToString([]byte(tc.content))
+					body := fmt.Sprintf(`{"type":"file","name":"maintenance-bot.yaml","path":".github/maintenance-bot.yaml","sha":"cfgsha","encoding":"base64","content":%q,"size":%d}`, encoded, len(tc.content))
+					return jsonHTTPResponse(req, http.StatusOK, body), nil
+				case req.Method == http.MethodPut || req.Method == http.MethodPost:
+					writes++
+					return jsonHTTPResponse(req, http.StatusInternalServerError, `{"message":"should not write"}`), nil
+				default:
+					return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+				}
+			})
+			rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
+			engine.tokenClient = &clientPair{rest: rest}
+			if err := engine.RunMigrationTick(ctx, now, cfg); err != nil {
+				t.Fatalf("RunMigrationTick: %v", err)
+			}
+			got, err := st.GetRepo(ctx, repo.FullName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.MigrationState != migrationStateSkipped || got.MigrationNextAttemptAt != 0 {
+				t.Fatalf("migration state = %+v", got)
+			}
+			if writes != 0 {
+				t.Fatalf("unexpected write calls: %d", writes)
+			}
+		})
 	}
 }
 

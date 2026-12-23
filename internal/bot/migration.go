@@ -49,6 +49,7 @@ func migrationHash(fullName string) [32]byte {
 
 const (
 	migrationPRTitle           = "ci: migrate Mergify to maintenance-bot"
+	migrationConfigPRTitle     = "ci: migrate deprecated maintenance-bot config syntax"
 	legacyMigrationPRTitle     = "Migrate .github/mergify.yml to .github/maintenance-bot.yaml"
 	previousMigrationPRTitle   = "ci: migrate .github/mergify.yml to .github/maintenance-bot.yaml"
 	migrationUnavailableReason = "repository does not allow pull requests"
@@ -234,12 +235,79 @@ func (e *Engine) attemptMigration(ctx context.Context, repo *store.Repo, now tim
 		}
 	}
 
-	hasNew, err := migrationFileExists(ctx, rest, repo.Owner, repo.Name, defaultBranch, ".github/maintenance-bot.yaml")
-	if err != nil {
+	newFile, _, _, err := rest.Repositories.GetContents(ctx, repo.Owner, repo.Name, ".github/maintenance-bot.yaml", &github.RepositoryContentGetOptions{Ref: defaultBranch})
+	if err != nil && !isNotFound(err) {
 		return fail(err)
 	}
-	if hasNew {
-		return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now, "")
+	if newFile != nil {
+		content, err := newFile.GetContent()
+		if err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Msg("skip deprecated syntax migration: decode .github/maintenance-bot.yaml failed")
+			return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now, "")
+		}
+		migrated, changed, err := migrate.MigrateDeprecated([]byte(content))
+		if err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Msg("skip deprecated syntax migration: migrate .github/maintenance-bot.yaml failed")
+			return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now, "")
+		}
+		if !changed {
+			return e.markMigrationSkipped(ctx, repo, migrationStateSkipped, now, "")
+		}
+		branchInfo, _, err := rest.Repositories.GetBranch(ctx, repo.Owner, repo.Name, defaultBranch, 0)
+		if err != nil {
+			return fail(err)
+		}
+		baseSHA := branchInfo.GetCommit().GetSHA()
+		if baseSHA == "" {
+			return fail(permanentMigration(fmt.Errorf("default branch %s has no commit SHA", defaultBranch)))
+		}
+		branch, err := createMigrationBranch(ctx, rest, repo, baseSHA)
+		if err != nil {
+			return fail(err)
+		}
+		cleanupBranch := func() {
+			deleteMigrationBranch(ctx, rest, repo, branch)
+		}
+		configSHA := newFile.GetSHA()
+		if configSHA == "" {
+			cleanupBranch()
+			return fail(permanentMigration(fmt.Errorf(".github/maintenance-bot.yaml on %s has no SHA", defaultBranch)))
+		}
+		message := "Migrate deprecated maintenance-bot config condition syntax"
+		if _, _, err := rest.Repositories.UpdateFile(ctx, repo.Owner, repo.Name, ".github/maintenance-bot.yaml", &github.RepositoryContentFileOptions{
+			Message: &message,
+			Content: migrated,
+			SHA:     &configSHA,
+			Branch:  &branch,
+		}); err != nil {
+			cleanupBranch()
+			return fail(err)
+		}
+		title := migrationConfigPRTitle
+		body := "This pull request updates `.github/maintenance-bot.yaml` to replace deprecated condition syntax with the current functional condition syntax, validated against the maintenance-bot configuration syntax."
+		pr, _, err := rest.PullRequests.Create(ctx, repo.Owner, repo.Name, github.CreatePullRequest{
+			Title: &title,
+			Head:  branch,
+			Base:  defaultBranch,
+			Body:  &body,
+		})
+		if err != nil {
+			cleanupBranch()
+			return fail(err)
+		}
+		repo.MigrationState = migrationStateOpen
+		repo.MigrationPRNumber = pr.GetNumber()
+		repo.MigrationPRURL = pr.GetHTMLURL()
+		repo.MigrationBranch = branch
+		repo.MigrationCreatedAt = now.Unix()
+		repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
+		repo.MigrationLastCheckedAt = now.Unix()
+		repo.MigrationError = ""
+		if err := e.store.UpdateRepoMigration(ctx, *repo); err != nil {
+			return err
+		}
+		log.Info().Str("repo", repo.FullName).Str("branch", branch).Str("pr", repo.MigrationPRURL).Msg("deprecated config syntax migration pull request created")
+		return nil
 	}
 	legacyFile, _, _, err := rest.Repositories.GetContents(ctx, repo.Owner, repo.Name, ".github/mergify.yml", &github.RepositoryContentGetOptions{Ref: defaultBranch})
 	if err != nil {
@@ -451,17 +519,6 @@ func findOpenMigrationPR(ctx context.Context, rest *github.Client, repo *store.R
 		}
 	}
 	return nil, nil
-}
-
-func migrationFileExists(ctx context.Context, rest *github.Client, owner, name, ref, path string) (bool, error) {
-	file, _, _, err := rest.Repositories.GetContents(ctx, owner, name, path, &github.RepositoryContentGetOptions{Ref: ref})
-	if err != nil {
-		if isNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("check %s/%s %s on %s: %w", owner, name, path, ref, err)
-	}
-	return file != nil, nil
 }
 
 func createMigrationBranch(ctx context.Context, rest *github.Client, repo *store.Repo, baseSHA string) (string, error) {
