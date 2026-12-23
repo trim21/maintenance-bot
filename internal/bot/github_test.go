@@ -5,11 +5,39 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/go-github/v93/github"
+	"github.com/shurcooL/githubv4"
+
+	"github.com/trim21/maintenance-bot/internal/rules"
 )
+
+func jsonHTTPResponseWithNextPage(req *http.Request, body string, nextPage int) *http.Response {
+	resp := jsonHTTPResponse(req, http.StatusOK, body)
+	next := *req.URL
+	query := next.Query()
+	query.Set("page", strconv.Itoa(nextPage))
+	next.RawQuery = query.Encode()
+	resp.Header.Set("Link", "<"+next.String()+">; rel=\"next\"")
+	return resp
+}
+
+func requestPage(t *testing.T, req *http.Request) int {
+	t.Helper()
+	raw := req.URL.Query().Get("page")
+	if raw == "" {
+		return 1
+	}
+	page, err := strconv.Atoi(raw)
+	if err != nil {
+		t.Errorf("invalid page %q: %v", raw, err)
+		return 1
+	}
+	return page
+}
 
 func TestFetchCommitsBehindUsesCurrentBaseBranch(t *testing.T) {
 	var comparePath string
@@ -117,5 +145,148 @@ func TestFetchReviewersPropagatesPermissionError(t *testing.T) {
 	}
 	if _, _, err := fetchReviewers(context.Background(), rest, "o", "r", 7, "head-sha"); err == nil {
 		t.Fatal("expected permission error")
+	}
+}
+
+func TestFetchReviewersFetchesAllPages(t *testing.T) {
+	permissionCalls := 0
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls/7/reviews":
+			page := requestPage(t, req)
+			switch page {
+			case 1:
+				return jsonHTTPResponseWithNextPage(req, `[{"user":{"login":"alice"},"state":"APPROVED","commit_id":"head-sha"}]`, 2), nil
+			case 11:
+				return jsonHTTPResponse(req, http.StatusOK, `[{"user":{"login":"alice"},"state":"CHANGES_REQUESTED","commit_id":"head-sha"}]`), nil
+			default:
+				return jsonHTTPResponseWithNextPage(req, `[]`, page+1), nil
+			}
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/collaborators/alice/permission":
+			permissionCalls++
+			return jsonHTTPResponse(req, http.StatusOK, `{"permission":"write"}`), nil
+		default:
+			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+		}
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, changesRequested, err := fetchReviewers(context.Background(), rest, "o", "r", 7, "head-sha")
+	if err != nil {
+		t.Fatalf("fetchReviewers: %v", err)
+	}
+	if len(approved) != 0 {
+		t.Fatalf("approved = %v, want empty", approved)
+	}
+	if want := []string{"alice"}; !slices.Equal(changesRequested, want) {
+		t.Fatalf("changesRequested = %v, want %v", changesRequested, want)
+	}
+	if permissionCalls != 0 {
+		t.Fatalf("permission calls = %d, want 0", permissionCalls)
+	}
+}
+
+func TestFetchChecksFetchesAllPages(t *testing.T) {
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/commits/head-sha/check-runs":
+			page := requestPage(t, req)
+			if page < 6 {
+				return jsonHTTPResponseWithNextPage(req, `{"total_count":0,"check_runs":[]}`, page+1), nil
+			}
+			return jsonHTTPResponse(req, http.StatusOK, `{"total_count":1,"check_runs":[{"name":"lint","status":"completed","conclusion":"failure"}]}`), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/commits/head-sha/statuses":
+			return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+		default:
+			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+		}
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	states, err := fetchChecks(context.Background(), rest, "o", "r", "head-sha")
+	if err != nil {
+		t.Fatalf("fetchChecks: %v", err)
+	}
+	if want := []rules.CheckState{rules.CheckFailure}; !slices.Equal(states["lint"], want) {
+		t.Fatalf("lint states = %v, want %v", states["lint"], want)
+	}
+}
+
+func TestFetchReviewThreadsFetchesAllPages(t *testing.T) {
+	calls := 0
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		hasNext := calls < 6
+		endCursor := ""
+		if hasNext {
+			endCursor = "cursor-" + strconv.Itoa(calls+1)
+		}
+		body := `{"data":{"repository":{"pullRequest":{"reviewDecision":"APPROVED","reviewThreads":{"pageInfo":{"hasNextPage":` +
+			strconv.FormatBool(hasNext) + `,"endCursor":` + strconv.Quote(endCursor) + `},"nodes":[{"isResolved":false}]}}}}}`
+		return jsonHTTPResponse(req, http.StatusOK, body), nil
+	})
+	v4 := githubv4.NewClient(&http.Client{Transport: transport})
+	unresolved, decision, err := fetchReviewThreads(context.Background(), v4, "o", "r", 7)
+	if err != nil {
+		t.Fatalf("fetchReviewThreads: %v", err)
+	}
+	if unresolved != 6 || decision != "APPROVED" {
+		t.Fatalf("unresolved = %d, decision = %q", unresolved, decision)
+	}
+	if calls != 6 {
+		t.Fatalf("calls = %d, want 6", calls)
+	}
+}
+
+func TestFindChangedFileFetchesAllPages(t *testing.T) {
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Path != "/repos/o/r/pulls/7/files" {
+			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+		}
+		page := requestPage(t, req)
+		if page < 6 {
+			return jsonHTTPResponseWithNextPage(req, `[]`, page+1), nil
+		}
+		return jsonHTTPResponse(req, http.StatusOK, `[{"filename":".github/maintenance-bot.yaml"}]`), nil
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := findChangedFile(context.Background(), rest, "o", "r", 7, ".github/maintenance-bot.yaml")
+	if err != nil {
+		t.Fatalf("findChangedFile: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected changed file to be found")
+	}
+}
+
+func TestListOpenPRNumbersFetchesAllPages(t *testing.T) {
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Path != "/repos/o/r/pulls" {
+			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+		}
+		page := requestPage(t, req)
+		body := `[{"number":` + strconv.Itoa(page) + `}]`
+		if page < 11 {
+			return jsonHTTPResponseWithNextPage(req, body, page+1), nil
+		}
+		return jsonHTTPResponse(req, http.StatusOK, body), nil
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	numbers, err := listOpenPRNumbers(context.Background(), rest, "o", "r")
+	if err != nil {
+		t.Fatalf("listOpenPRNumbers: %v", err)
+	}
+	if len(numbers) != 11 || numbers[0] != 1 || numbers[10] != 11 {
+		t.Fatalf("numbers = %v, want 1..11", numbers)
 	}
 }

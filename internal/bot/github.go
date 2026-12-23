@@ -177,7 +177,7 @@ type reviewerDecision struct {
 func fetchReviewers(ctx context.Context, rest *github.Client, owner, repo string, number int, headSHA string) (approved, changesRequested []string, err error) {
 	latest := make(map[string]reviewerDecision)
 	opts := &github.ListOptions{PerPage: 100}
-	for page := 0; page < 10; page++ {
+	for {
 		reviews, resp, err := rest.PullRequests.ListReviews(ctx, owner, repo, number, opts)
 		if err != nil {
 			return nil, nil, fmt.Errorf("list reviews %s/%s#%d: %w", owner, repo, number, err)
@@ -244,7 +244,7 @@ func fetchChecks(ctx context.Context, rest *github.Client, owner, repo, sha stri
 	states := make(map[string][]rules.CheckState)
 	filterAll := "all"
 	opts := &github.ListCheckRunsOptions{Filter: &filterAll, ListOptions: github.ListOptions{PerPage: 100}}
-	for page := 0; page < 5; page++ {
+	for {
 		res, resp, err := rest.Checks.ListCheckRunsForRef(ctx, owner, repo, sha, opts)
 		if err != nil {
 			return nil, fmt.Errorf("list check runs %s/%s@%s: %w", owner, repo, sha, err)
@@ -264,7 +264,7 @@ func fetchChecks(ctx context.Context, rest *github.Client, owner, repo, sha stri
 
 	statusOpts := &github.ListOptions{PerPage: 100}
 	seenStatus := make(map[string]bool)
-	for page := 0; page < 3; page++ {
+	for {
 		statuses, resp, err := rest.Repositories.ListStatuses(ctx, owner, repo, sha, statusOpts)
 		if err != nil {
 			return nil, fmt.Errorf("list statuses %s/%s@%s: %w", owner, repo, sha, err)
@@ -341,7 +341,7 @@ func fetchReviewThreads(ctx context.Context, v4 *githubv4.Client, owner, repo st
 	unresolved := 0
 	decision := ""
 	var cursor *githubv4.String
-	for page := 0; page < 5; page++ {
+	for {
 		var q unresolvedThreadsQuery
 		vars := map[string]any{
 			"owner":  githubv4.String(owner),
@@ -361,7 +361,7 @@ func fetchReviewThreads(ctx context.Context, v4 *githubv4.Client, owner, repo st
 				unresolved++
 			}
 		}
-		if !threads.PageInfo.HasNextPage {
+		if !threads.PageInfo.HasNextPage || threads.PageInfo.EndCursor == "" {
 			break
 		}
 		cur := threads.PageInfo.EndCursor
@@ -430,7 +430,7 @@ func listOpenPRNumbers(ctx context.Context, rest *github.Client, owner, repo str
 	opts := &github.PullRequestListOptions{State: "open", ListOptions: github.ListOptions{PerPage: 100}}
 	seen := make(map[int]bool)
 	var numbers []int
-	for page := 0; page < 10; page++ {
+	for {
 		prs, resp, err := rest.PullRequests.List(ctx, owner, repo, opts)
 		if err != nil {
 			return nil, fmt.Errorf("list open PRs %s/%s: %w", owner, repo, err)
@@ -453,7 +453,7 @@ func listOpenPRNumbers(ctx context.Context, rest *github.Client, owner, repo str
 
 func findChangedFile(ctx context.Context, rest *github.Client, owner, repo string, number int, path string) (bool, error) {
 	opts := &github.ListOptions{PerPage: 100}
-	for page := 0; page < 5; page++ {
+	for {
 		files, resp, err := rest.PullRequests.ListFiles(ctx, owner, repo, number, opts)
 		if err != nil {
 			return false, fmt.Errorf("list PR files %s/%s#%d: %w", owner, repo, number, err)
