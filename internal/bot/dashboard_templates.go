@@ -52,14 +52,14 @@ func renderConditionNode(b *strings.Builder, res rules.ConditionResult) {
 		status = "pass"
 		label = "PASS"
 	}
-	b.WriteString(`<ul class="condition-tree"><li><span class="cond ` + status + `">` + label + `</span> `)
+	_, _ = b.WriteString(`<ul class="condition-tree"><li><span class="cond ` + status + `">` + label + `</span> `)
 	if len(res.Children) > 0 {
-		b.WriteString(`<span class="cond-group">` + html.EscapeString(res.Text) + `</span>`)
+		_, _ = b.WriteString(`<span class="cond-group">` + html.EscapeString(res.Text) + `</span>`)
 		for _, child := range res.Children {
 			renderConditionNode(b, child)
 		}
 	} else {
-		b.WriteString(`<code>` + html.EscapeString(res.Text) + `</code>`)
+		_, _ = b.WriteString(`<code>` + html.EscapeString(res.Text) + `</code>`)
 	}
-	b.WriteString(`</li></ul>`)
+	_, _ = b.WriteString(`</li></ul>`)
 }
