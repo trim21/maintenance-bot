@@ -204,7 +204,7 @@ func TestDashboardFiltersByOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 		errText := payload.Repo.Owner + "-job-error"
-		if payload.Repo.Owner == "alice" && payload.FocusPR == 2 {
+		if payload.Repo.Owner == "alice" && len(payload.Targets) > 0 && payload.Targets[0].PR == 2 {
 			errText = ErrRepoLocked.Error()
 		}
 		if err := st.RetryJob(ctx, job.ID, "test-worker", errText, 0); err != nil {

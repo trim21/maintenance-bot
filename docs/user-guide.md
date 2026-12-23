@@ -269,8 +269,10 @@ pull_request_rules:
 队列顺序与扫描：
 
 - 队列顺序按“第一次发现该 PR 满足条件”的先后排列；同一批扫描中按扫描顺序入队；
-- 与具体 PR 相关的事件（`pull_request`、`pull_request_review`、`check_run completed` 等）只重新扫描该事件对应的 PR，然后继续处理队列，不会触发全仓库 open PR 扫描；
-- 仓库级事件（push 到默认分支、status 事件、定时空闲扫描等）按 PR 号从小到大扫描所有 open PR；`check_run` 只处理 `completed` 动作；
+- 与具体 PR 相关的事件（`pull_request`、`pull_request_review`、带关联 PR 的 `check_run completed`、`@maintenance-bot refresh` 等）只重新扫描对应 PR，然后继续处理队列，不会触发全仓库 open PR 扫描；
+- `status` 事件和没有关联 PR 的 `check_run completed` 会按 commit SHA 查找关联的 open PR，只扫描这些 PR；找不到 PR 时忽略；
+- push 到默认分支只更新默认分支 SHA 并比较配置文件内容：只有 `.github/maintenance-bot.yaml` 变化才全量重扫所有 open PR，只改代码时仅处理 merge queue；
+- 全仓库 open PR 扫描只由空闲定时扫描、安装初始化以及手动不带 `--pr` 的 CLI 触发，按 PR 号从小到大处理；`check_run` 只处理 `completed` 动作；
 - 扫描顺序会转换为数据库中的入队时间顺序写入 `queue_entries`，队列处理时每步都从数据库读取队头，重启不丢失且不依赖进程内状态。
 
 当前限制：

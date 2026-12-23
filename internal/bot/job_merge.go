@@ -31,32 +31,72 @@ func mergeRescanJobs(current, next Job) Job {
 	if next.InstallationID != 0 {
 		merged.InstallationID = next.InstallationID
 	}
-	merged.FocusPR = mergeFocusPR(current.FocusPR, next.FocusPR)
-	merged.NewCommitPR = mergeNewCommitPR(current, next, merged.FocusPR)
+	merged.Targets = mergeJobTargets(current.Targets, next.Targets)
+	merged.CommitTargets = mergeCommitTargets(current.CommitTargets, next.CommitTargets)
+	merged.FullRescan = current.FullRescan || next.FullRescan
+	if next.InvalidateConfig && next.PreviousDefaultBranchSHA != "" &&
+		(!current.InvalidateConfig || current.PreviousDefaultBranchSHA == "") {
+		merged.PreviousDefaultBranchSHA = next.PreviousDefaultBranchSHA
+	}
 	merged.InvalidateConfig = current.InvalidateConfig || next.InvalidateConfig
 	merged.RefreshDefaultBranch = current.RefreshDefaultBranch || next.RefreshDefaultBranch
 	merged.DiscoveredAt = earliestDiscoveredAt(current.DiscoveredAt, next.DiscoveredAt)
 	return merged
 }
 
-func mergeFocusPR(current, next int) int {
-	if current == next {
-		return current
+func appendJobTarget(targets []JobTarget, target JobTarget) []JobTarget {
+	if target.PR <= 0 {
+		return targets
 	}
-	return 0
+	for i := range targets {
+		if targets[i].PR != target.PR {
+			continue
+		}
+		if target.DiscoveredAt != 0 && (targets[i].DiscoveredAt == 0 || target.DiscoveredAt < targets[i].DiscoveredAt) {
+			targets[i].DiscoveredAt = target.DiscoveredAt
+		}
+		targets[i].NewCommit = targets[i].NewCommit || target.NewCommit
+		return targets
+	}
+	return append(targets, target)
 }
 
-func mergeNewCommitPR(current, next Job, focusPR int) int {
-	if focusPR == 0 {
-		return 0
+func appendCommitTarget(targets []CommitTarget, target CommitTarget) []CommitTarget {
+	if target.SHA == "" {
+		return targets
 	}
-	if current.FocusPR == focusPR && current.NewCommitPR == focusPR {
-		return focusPR
+	for i := range targets {
+		if targets[i].SHA != target.SHA {
+			continue
+		}
+		if target.DiscoveredAt != 0 && (targets[i].DiscoveredAt == 0 || target.DiscoveredAt < targets[i].DiscoveredAt) {
+			targets[i].DiscoveredAt = target.DiscoveredAt
+		}
+		return targets
 	}
-	if next.FocusPR == focusPR && next.NewCommitPR == focusPR {
-		return focusPR
+	return append(targets, target)
+}
+
+func mergeJobTargets(current, next []JobTarget) []JobTarget {
+	merged := make([]JobTarget, 0, len(current)+len(next))
+	for _, target := range current {
+		merged = appendJobTarget(merged, target)
 	}
-	return 0
+	for _, target := range next {
+		merged = appendJobTarget(merged, target)
+	}
+	return merged
+}
+
+func mergeCommitTargets(current, next []CommitTarget) []CommitTarget {
+	merged := make([]CommitTarget, 0, len(current)+len(next))
+	for _, target := range current {
+		merged = appendCommitTarget(merged, target)
+	}
+	for _, target := range next {
+		merged = appendCommitTarget(merged, target)
+	}
+	return merged
 }
 
 func earliestDiscoveredAt(current, next int64) int64 {

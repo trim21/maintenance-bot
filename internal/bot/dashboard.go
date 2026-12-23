@@ -192,15 +192,12 @@ func (d *dashboard) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		if !strings.EqualFold(owner, login) {
 			continue
 		}
-		pr := job.FocusPR
-		if pr == 0 {
-			pr = job.NewCommitPR
-		}
-		if pr == 0 {
-			pr = job.DequeuePR
-		}
+		pr := job.DequeuePR
 		if pr == 0 {
 			pr = job.RequeuePR
+		}
+		if pr == 0 && len(job.Targets) > 0 {
+			pr = job.Targets[0].PR
 		}
 		lastError := record.LastError
 		if lastError == ErrRepoLocked.Error() {

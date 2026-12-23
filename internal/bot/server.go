@@ -21,20 +21,66 @@ import (
 
 const maxWebhookBodyBytes = 5 << 20
 
+type JobTarget struct {
+	PR           int
+	NewCommit    bool
+	DiscoveredAt int64
+}
+
+type CommitTarget struct {
+	SHA          string
+	DiscoveredAt int64
+}
+
 type Job struct {
-	Key                  string
-	Repo                 store.Repo
-	FocusPR              int
-	NewCommitPR          int
-	DequeuePR            int
-	RequeuePR            int
-	RefreshDefaultBranch bool
-	InvalidateConfig     bool
-	DiscoveredAt         int64
-	InstallationID       int64
-	SyncInstallationID   int64
-	RemoveInstallationID int64
-	RemoveRepos          []string
+	Key                      string
+	Repo                     store.Repo
+	Targets                  []JobTarget
+	CommitTargets            []CommitTarget
+	FullRescan               bool
+	PreviousDefaultBranchSHA string
+	DequeuePR                int
+	RequeuePR                int
+	RefreshDefaultBranch     bool
+	InvalidateConfig         bool
+	DiscoveredAt             int64
+	InstallationID           int64
+	SyncInstallationID       int64
+	RemoveInstallationID     int64
+	RemoveRepos              []string
+}
+
+func (j *Job) UnmarshalJSON(data []byte) error {
+	type jobAlias Job
+	var decoded jobAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var legacy struct {
+		FocusPR     int
+		NewCommitPR int
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	*j = Job(decoded)
+	if legacy.FocusPR > 0 {
+		j.Targets = appendJobTarget(j.Targets, JobTarget{
+			PR:           legacy.FocusPR,
+			NewCommit:    legacy.NewCommitPR == legacy.FocusPR,
+			DiscoveredAt: j.DiscoveredAt,
+		})
+		return nil
+	}
+	if legacy.NewCommitPR > 0 {
+		return nil
+	}
+	if !j.FullRescan && len(j.Targets) == 0 && len(j.CommitTargets) == 0 &&
+		j.PreviousDefaultBranchSHA == "" && j.DequeuePR == 0 && j.RequeuePR == 0 &&
+		j.SyncInstallationID == 0 && j.RemoveInstallationID == 0 && len(j.RemoveRepos) == 0 {
+		j.FullRescan = true
+	}
+	return nil
 }
 
 type Dispatcher struct {
@@ -248,7 +294,7 @@ func (s *Server) handleJob(ctx context.Context, job Job) error {
 		repos, err = s.engine.SyncInstallation(ctx, job.SyncInstallationID)
 		if err == nil {
 			for _, repo := range repos {
-				if enqueueErr := s.enqueueRepoJob(ctx, repo, 0, 0, false); enqueueErr != nil {
+				if enqueueErr := s.enqueueFullRescan(ctx, repo, false); enqueueErr != nil {
 					log.Warn().Err(enqueueErr).Str("repo", repo.FullName).Msg("enqueue installation rescan failed")
 				}
 			}
@@ -274,13 +320,43 @@ func (s *Server) handleJob(ctx context.Context, job Job) error {
 		if job.DiscoveredAt > 0 {
 			discoveredAt = time.Unix(0, job.DiscoveredAt)
 		}
-		err = s.engine.RescanAt(ctx, &job.Repo, job.FocusPR, job.NewCommitPR, discoveredAt)
+		opts := RescanOptions{
+			FullRescan:    job.FullRescan,
+			DiscoveredAt:  discoveredAt,
+			ConfigBaseSHA: job.PreviousDefaultBranchSHA,
+		}
+		if !job.InvalidateConfig {
+			opts.ConfigBaseSHA = ""
+		}
+		for _, target := range job.Targets {
+			at := discoveredAt
+			if target.DiscoveredAt > 0 {
+				at = time.Unix(0, target.DiscoveredAt)
+			}
+			opts.Targets = append(opts.Targets, RescanTarget{
+				PR:           target.PR,
+				NewCommit:    target.NewCommit,
+				DiscoveredAt: at,
+			})
+		}
+		for _, target := range job.CommitTargets {
+			at := discoveredAt
+			if target.DiscoveredAt > 0 {
+				at = time.Unix(0, target.DiscoveredAt)
+			}
+			opts.CommitTargets = append(opts.CommitTargets, RescanCommitTarget{
+				SHA:          target.SHA,
+				DiscoveredAt: at,
+			})
+		}
+		err = s.engine.RescanWithOptions(ctx, &job.Repo, opts)
 	}
 	if err != nil {
 		log.Warn().Err(err).
 			Str("repo", job.Repo.FullName).
-			Int("focus_pr", job.FocusPR).
-			Int("new_commit_pr", job.NewCommitPR).
+			Int("targets", len(job.Targets)).
+			Int("commit_targets", len(job.CommitTargets)).
+			Bool("full_rescan", job.FullRescan).
 			Int("dequeue_pr", job.DequeuePR).
 			Int("requeue_pr", job.RequeuePR).
 			Int64("installation_id", job.InstallationID).
@@ -303,6 +379,7 @@ type webhookEnvelope struct {
 		} `json:"owner"`
 	} `json:"repository"`
 	Ref         string `json:"ref"`
+	Before      string `json:"before"`
 	After       string `json:"after"`
 	Number      int    `json:"number"`
 	PullRequest *struct {
@@ -318,6 +395,11 @@ type webhookEnvelope struct {
 			Number int `json:"number"`
 		} `json:"pull_requests"`
 	} `json:"check_run"`
+	CheckSuite *struct {
+		PullRequests []struct {
+			Number int `json:"number"`
+		} `json:"pull_requests"`
+	} `json:"check_suite"`
 	Issue *struct {
 		Number      int         `json:"number"`
 		PullRequest interface{} `json:"pull_request"`
@@ -423,9 +505,8 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// PR-scoped events only re-evaluate the affected PR; repository-wide
-	// events (push, status, scheduled idle scans) scan all open PRs in
-	// ascending PR number order.
+	// Webhook events only re-evaluate the PRs they reference. Full repository
+	// scans are explicit and scheduled separately.
 	job := Job{
 		Key:          repo.FullName + "#rescan",
 		Repo:         repo,
@@ -433,34 +514,86 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	switch eventType {
 	case "pull_request":
-		job.FocusPR = env.Number
-		if job.FocusPR == 0 && env.PullRequest != nil {
-			job.FocusPR = env.PullRequest.Number
+		pr := env.Number
+		if pr == 0 && env.PullRequest != nil {
+			pr = env.PullRequest.Number
 		}
-		if env.Action == "synchronize" {
-			job.NewCommitPR = job.FocusPR
+		if pr == 0 {
+			w.WriteHeader(http.StatusOK)
+			return
 		}
+		job.Targets = []JobTarget{{
+			PR:           pr,
+			NewCommit:    env.Action == "synchronize",
+			DiscoveredAt: job.DiscoveredAt,
+		}}
 	case "pull_request_review":
+		pr := 0
 		if env.PullRequest != nil {
-			job.FocusPR = env.PullRequest.Number
+			pr = env.PullRequest.Number
 		}
-		if job.FocusPR == 0 {
-			job.FocusPR = env.Number
+		if pr == 0 {
+			pr = env.Number
 		}
+		if pr == 0 {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		job.Targets = []JobTarget{{
+			PR:           pr,
+			DiscoveredAt: job.DiscoveredAt,
+		}}
 	case "check_run":
 		if env.Action != "completed" {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if env.CheckRun != nil && len(env.CheckRun.PullRequests) > 0 {
-			job.FocusPR = env.CheckRun.PullRequests[0].Number
+		if env.CheckRun != nil {
+			for _, pr := range env.CheckRun.PullRequests {
+				job.Targets = appendJobTarget(job.Targets, JobTarget{
+					PR:           pr.Number,
+					DiscoveredAt: job.DiscoveredAt,
+				})
+			}
 		}
+		if len(job.Targets) == 0 && env.CheckSuite != nil {
+			for _, pr := range env.CheckSuite.PullRequests {
+				job.Targets = appendJobTarget(job.Targets, JobTarget{
+					PR:           pr.Number,
+					DiscoveredAt: job.DiscoveredAt,
+				})
+			}
+		}
+		if len(job.Targets) == 0 && env.CheckRun != nil && env.CheckRun.HeadSHA != "" {
+			job.CommitTargets = []CommitTarget{{
+				SHA:          env.CheckRun.HeadSHA,
+				DiscoveredAt: job.DiscoveredAt,
+			}}
+		}
+		if len(job.Targets) == 0 && len(job.CommitTargets) == 0 {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+	case "status":
+		if env.SHA == "" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		job.CommitTargets = []CommitTarget{{
+			SHA:          env.SHA,
+			DiscoveredAt: job.DiscoveredAt,
+		}}
 	case "push":
 		if env.Ref != "refs/heads/"+defaultBranch {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		job.InvalidateConfig = true
+		if env.Before != "" && strings.Trim(env.Before, "0") != "" {
+			job.PreviousDefaultBranchSHA = env.Before
+		} else {
+			job.FullRescan = true
+		}
 	case "issue_comment":
 		commandJob, ok := issueCommentJob(env, repo, s.appSlug())
 		if !ok {
@@ -586,9 +719,12 @@ func issueCommentJob(env webhookEnvelope, repo store.Repo, appSlug string) (Job,
 	switch command {
 	case "refresh":
 		return Job{
-			Key:          repo.FullName + "#rescan",
-			Repo:         repo,
-			FocusPR:      env.Issue.Number,
+			Key:  repo.FullName + "#rescan",
+			Repo: repo,
+			Targets: []JobTarget{{
+				PR:           env.Issue.Number,
+				DiscoveredAt: discoveredAt,
+			}},
 			DiscoveredAt: discoveredAt,
 		}, true
 	case "dequeue":
@@ -662,7 +798,7 @@ func (s *Server) RunScanner(ctx context.Context) {
 				continue
 			}
 			for _, repo := range repos {
-				if err := s.enqueueRepoJob(ctx, repo, 0, 0, true); err != nil {
+				if err := s.enqueueFullRescan(ctx, repo, true); err != nil {
 					log.Warn().Err(err).Str("repo", repo.FullName).Msg("enqueue idle rescan failed")
 				}
 			}
