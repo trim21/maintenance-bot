@@ -69,6 +69,21 @@ func PrNumber(v int) predicate.QueueEntry {
 	return predicate.QueueEntry(sql.FieldEQ(FieldPrNumber, v))
 }
 
+// HeadSha applies equality check predicate on the "head_sha" field. It's identical to HeadShaEQ.
+func HeadSha(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldEQ(FieldHeadSha, v))
+}
+
+// RollbackSha applies equality check predicate on the "rollback_sha" field. It's identical to RollbackShaEQ.
+func RollbackSha(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldEQ(FieldRollbackSha, v))
+}
+
+// MergeHeadSha applies equality check predicate on the "merge_head_sha" field. It's identical to MergeHeadShaEQ.
+func MergeHeadSha(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldEQ(FieldMergeHeadSha, v))
+}
+
 // EnqueuedAt applies equality check predicate on the "enqueued_at" field. It's identical to EnqueuedAtEQ.
 func EnqueuedAt(v time.Time) predicate.QueueEntry {
 	return predicate.QueueEntry(sql.FieldEQ(FieldEnqueuedAt, v))
@@ -242,6 +257,201 @@ func PrNumberLT(v int) predicate.QueueEntry {
 // PrNumberLTE applies the LTE predicate on the "pr_number" field.
 func PrNumberLTE(v int) predicate.QueueEntry {
 	return predicate.QueueEntry(sql.FieldLTE(FieldPrNumber, v))
+}
+
+// HeadShaEQ applies the EQ predicate on the "head_sha" field.
+func HeadShaEQ(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldEQ(FieldHeadSha, v))
+}
+
+// HeadShaNEQ applies the NEQ predicate on the "head_sha" field.
+func HeadShaNEQ(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldNEQ(FieldHeadSha, v))
+}
+
+// HeadShaIn applies the In predicate on the "head_sha" field.
+func HeadShaIn(vs ...string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldIn(FieldHeadSha, vs...))
+}
+
+// HeadShaNotIn applies the NotIn predicate on the "head_sha" field.
+func HeadShaNotIn(vs ...string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldNotIn(FieldHeadSha, vs...))
+}
+
+// HeadShaGT applies the GT predicate on the "head_sha" field.
+func HeadShaGT(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldGT(FieldHeadSha, v))
+}
+
+// HeadShaGTE applies the GTE predicate on the "head_sha" field.
+func HeadShaGTE(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldGTE(FieldHeadSha, v))
+}
+
+// HeadShaLT applies the LT predicate on the "head_sha" field.
+func HeadShaLT(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldLT(FieldHeadSha, v))
+}
+
+// HeadShaLTE applies the LTE predicate on the "head_sha" field.
+func HeadShaLTE(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldLTE(FieldHeadSha, v))
+}
+
+// HeadShaContains applies the Contains predicate on the "head_sha" field.
+func HeadShaContains(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldContains(FieldHeadSha, v))
+}
+
+// HeadShaHasPrefix applies the HasPrefix predicate on the "head_sha" field.
+func HeadShaHasPrefix(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldHasPrefix(FieldHeadSha, v))
+}
+
+// HeadShaHasSuffix applies the HasSuffix predicate on the "head_sha" field.
+func HeadShaHasSuffix(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldHasSuffix(FieldHeadSha, v))
+}
+
+// HeadShaEqualFold applies the EqualFold predicate on the "head_sha" field.
+func HeadShaEqualFold(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldEqualFold(FieldHeadSha, v))
+}
+
+// HeadShaContainsFold applies the ContainsFold predicate on the "head_sha" field.
+func HeadShaContainsFold(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldContainsFold(FieldHeadSha, v))
+}
+
+// RollbackShaEQ applies the EQ predicate on the "rollback_sha" field.
+func RollbackShaEQ(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldEQ(FieldRollbackSha, v))
+}
+
+// RollbackShaNEQ applies the NEQ predicate on the "rollback_sha" field.
+func RollbackShaNEQ(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldNEQ(FieldRollbackSha, v))
+}
+
+// RollbackShaIn applies the In predicate on the "rollback_sha" field.
+func RollbackShaIn(vs ...string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldIn(FieldRollbackSha, vs...))
+}
+
+// RollbackShaNotIn applies the NotIn predicate on the "rollback_sha" field.
+func RollbackShaNotIn(vs ...string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldNotIn(FieldRollbackSha, vs...))
+}
+
+// RollbackShaGT applies the GT predicate on the "rollback_sha" field.
+func RollbackShaGT(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldGT(FieldRollbackSha, v))
+}
+
+// RollbackShaGTE applies the GTE predicate on the "rollback_sha" field.
+func RollbackShaGTE(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldGTE(FieldRollbackSha, v))
+}
+
+// RollbackShaLT applies the LT predicate on the "rollback_sha" field.
+func RollbackShaLT(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldLT(FieldRollbackSha, v))
+}
+
+// RollbackShaLTE applies the LTE predicate on the "rollback_sha" field.
+func RollbackShaLTE(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldLTE(FieldRollbackSha, v))
+}
+
+// RollbackShaContains applies the Contains predicate on the "rollback_sha" field.
+func RollbackShaContains(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldContains(FieldRollbackSha, v))
+}
+
+// RollbackShaHasPrefix applies the HasPrefix predicate on the "rollback_sha" field.
+func RollbackShaHasPrefix(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldHasPrefix(FieldRollbackSha, v))
+}
+
+// RollbackShaHasSuffix applies the HasSuffix predicate on the "rollback_sha" field.
+func RollbackShaHasSuffix(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldHasSuffix(FieldRollbackSha, v))
+}
+
+// RollbackShaEqualFold applies the EqualFold predicate on the "rollback_sha" field.
+func RollbackShaEqualFold(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldEqualFold(FieldRollbackSha, v))
+}
+
+// RollbackShaContainsFold applies the ContainsFold predicate on the "rollback_sha" field.
+func RollbackShaContainsFold(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldContainsFold(FieldRollbackSha, v))
+}
+
+// MergeHeadShaEQ applies the EQ predicate on the "merge_head_sha" field.
+func MergeHeadShaEQ(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldEQ(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaNEQ applies the NEQ predicate on the "merge_head_sha" field.
+func MergeHeadShaNEQ(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldNEQ(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaIn applies the In predicate on the "merge_head_sha" field.
+func MergeHeadShaIn(vs ...string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldIn(FieldMergeHeadSha, vs...))
+}
+
+// MergeHeadShaNotIn applies the NotIn predicate on the "merge_head_sha" field.
+func MergeHeadShaNotIn(vs ...string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldNotIn(FieldMergeHeadSha, vs...))
+}
+
+// MergeHeadShaGT applies the GT predicate on the "merge_head_sha" field.
+func MergeHeadShaGT(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldGT(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaGTE applies the GTE predicate on the "merge_head_sha" field.
+func MergeHeadShaGTE(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldGTE(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaLT applies the LT predicate on the "merge_head_sha" field.
+func MergeHeadShaLT(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldLT(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaLTE applies the LTE predicate on the "merge_head_sha" field.
+func MergeHeadShaLTE(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldLTE(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaContains applies the Contains predicate on the "merge_head_sha" field.
+func MergeHeadShaContains(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldContains(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaHasPrefix applies the HasPrefix predicate on the "merge_head_sha" field.
+func MergeHeadShaHasPrefix(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldHasPrefix(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaHasSuffix applies the HasSuffix predicate on the "merge_head_sha" field.
+func MergeHeadShaHasSuffix(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldHasSuffix(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaEqualFold applies the EqualFold predicate on the "merge_head_sha" field.
+func MergeHeadShaEqualFold(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldEqualFold(FieldMergeHeadSha, v))
+}
+
+// MergeHeadShaContainsFold applies the ContainsFold predicate on the "merge_head_sha" field.
+func MergeHeadShaContainsFold(v string) predicate.QueueEntry {
+	return predicate.QueueEntry(sql.FieldContainsFold(FieldMergeHeadSha, v))
 }
 
 // EnqueuedAtEQ applies the EQ predicate on the "enqueued_at" field.

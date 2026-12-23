@@ -56,7 +56,6 @@ func (d *dashboard) register(mux *http.ServeMux) {
 	mux.HandleFunc("/oauth", d.handleOAuthCallback)
 	mux.HandleFunc("/dashboard/login", d.handleLogin)
 	mux.HandleFunc("/dashboard/logout", d.handleLogout)
-	mux.HandleFunc("/dashboard/static/style.css", d.handleStyle)
 	mux.HandleFunc("/dashboard", d.handleDashboard)
 	mux.HandleFunc("/dashboard/pr", d.handlePRDebug)
 }

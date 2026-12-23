@@ -206,19 +206,66 @@ func NewServer(cfg Config, st *store.Store, engine *Engine) *Server {
 	return s
 }
 
+type landingPageView struct {
+	Slug             string
+	DashboardEnabled bool
+	Login            string
+}
+
+type setupPageView struct {
+	InstallationID   string
+	DashboardEnabled bool
+	Login            string
+}
+
 var (
 	indexPage = template.Must(template.New("index").Parse(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>maintenance-bot</title>
+  <title>maintenance-bot - GitHub pull request automation</title>
+  <link rel="stylesheet" href="/dashboard/static/style.css">
 </head>
 <body>
-  <h1>maintenance-bot</h1>
-  <p>GitHub pull request automation: labels, auto-merge and a custom merge queue.</p>
-  <p><a href="https://github.com/apps/{{.Slug}}/installations/new">Install on GitHub</a></p>
-  <p>After installing, add <code>.github/maintenance-bot.yaml</code> to the repositories you want to manage.</p>
+<header>
+  <nav><strong>maintenance-bot</strong></nav>
+  <nav>
+  {{if .DashboardEnabled}}
+    {{if .Login}}
+    <span class="muted">Signed in as <strong>{{.Login}}</strong></span>
+    <a href="/dashboard">Open dashboard</a>
+    <a href="/dashboard/logout">Logout</a>
+    {{else}}
+    <a href="/dashboard/login">Sign in with GitHub</a>
+    {{end}}
+  {{end}}
+  </nav>
+</header>
+<main>
+  <h1>GitHub pull request automation</h1>
+  <p class="lead">maintenance-bot manages pull requests in the repositories where you install its GitHub App:</p>
+  <ul class="features">
+    <li><strong>Labels</strong> &mdash; automatically add, remove, or switch labels based on repository rules.</li>
+    <li><strong>Auto-merge</strong> &mdash; merge pull requests (merge, squash, or rebase) once your conditions match.</li>
+    <li><strong>Merge queue</strong> &mdash; a built-in serial merge queue that merges PRs one at a time without GitHub's native merge queue.</li>
+    <li><strong>PR checks</strong> &mdash; reports rule evaluation in <code>Summary</code>, <code>Configuration</code>, and <code>Merge Queue</code> check runs.</li>
+  </ul>
+  <div class="actions">
+    <a class="button primary" href="https://github.com/apps/{{.Slug}}/installations/new">Install on GitHub</a>
+    {{if .DashboardEnabled}}
+      {{if .Login}}<a class="button" href="/dashboard">Open dashboard</a>{{else}}<a class="button" href="/dashboard/login">Sign in to dashboard</a>{{end}}
+    {{end}}
+  </div>
+  <h2>Getting started</h2>
+  <ol class="steps">
+    <li>Install the GitHub App on your account or organization and choose the repositories to manage.</li>
+    <li>Add <code>.github/maintenance-bot.yaml</code> to each repository to define label, auto-merge, and merge queue rules.</li>
+    <li>Open a pull request: maintenance-bot reports its evaluation in check runs and reacts to <code>@{{.Slug}} refresh</code>, <code>dequeue</code>, and <code>requeue</code> comments.</li>
+    {{if .DashboardEnabled}}<li>Sign in to the dashboard with GitHub to review repositories, merge queues, jobs, and PR rule evaluation.</li>{{end}}
+  </ol>
+  <p class="muted">See the <a href="https://github.com/trim21/maintenance-bot#readme">documentation</a> for configuration syntax and deployment details.</p>
+</main>
 </body>
 </html>
 `))
@@ -228,12 +275,40 @@ var (
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>maintenance-bot installed</title>
+  <link rel="stylesheet" href="/dashboard/static/style.css">
 </head>
 <body>
+<header>
+  <nav><strong>maintenance-bot</strong></nav>
+  <nav>
+  {{if .DashboardEnabled}}
+    {{if .Login}}
+    <span class="muted">Signed in as <strong>{{.Login}}</strong></span>
+    <a href="/dashboard">Open dashboard</a>
+    <a href="/dashboard/logout">Logout</a>
+    {{else}}
+    <a href="/dashboard/login">Sign in with GitHub</a>
+    {{end}}
+  {{end}}
+  </nav>
+</header>
+<main>
   <h1>maintenance-bot installed</h1>
   {{if .InstallationID}}<p>Installation ID: <code>{{.InstallationID}}</code></p>{{end}}
-  <p>Next step: add <code>.github/maintenance-bot.yaml</code> to the repositories you want to manage.</p>
-  <p>See the <a href="https://github.com/trim21/maintenance-bot">README</a> for configuration and permissions.</p>
+  <p>maintenance-bot is now managing the repositories you selected. Next steps:</p>
+  <ol class="steps">
+    <li>Add <code>.github/maintenance-bot.yaml</code> to each repository you want to manage.</li>
+    <li>Open a pull request and check the <code>Summary</code>, <code>Configuration</code>, and <code>Merge Queue</code> check runs.</li>
+    {{if .DashboardEnabled}}<li>Sign in to the dashboard with GitHub to review repositories, merge queues, jobs, and PR rule evaluation.</li>{{end}}
+  </ol>
+  <div class="actions">
+    {{if .DashboardEnabled}}
+      {{if .Login}}<a class="button primary" href="/dashboard">Open dashboard</a>{{else}}<a class="button primary" href="/dashboard/login">Sign in to dashboard</a>{{end}}
+    {{end}}
+    <a class="button" href="/">Home</a>
+    <a class="button" href="https://github.com/trim21/maintenance-bot">README</a>
+  </div>
+</main>
 </body>
 </html>
 `))
@@ -246,34 +321,58 @@ func (s *Server) appSlug() string {
 	return "maintenance-bot"
 }
 
-func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request, dash *dashboard) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
 	}
+	view := landingPageView{
+		Slug:             s.appSlug(),
+		DashboardEnabled: dash != nil,
+	}
+	if dash != nil {
+		if login, ok := dash.currentLogin(r); ok {
+			view.Login = login
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = indexPage.Execute(w, map[string]string{"Slug": s.appSlug()})
+	_ = indexPage.Execute(w, view)
 }
 
-func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request, dash *dashboard) {
 	installationID := r.URL.Query().Get("installation_id")
 	if installationID != "" {
 		log.Info().Str("installation_id", installationID).Str("action", r.URL.Query().Get("setup_action")).Msg("github app installed")
 	}
+	view := setupPageView{
+		InstallationID:   installationID,
+		DashboardEnabled: dash != nil,
+	}
+	if dash != nil {
+		if login, ok := dash.currentLogin(r); ok {
+			view.Login = login
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = setupPage.Execute(w, map[string]string{"InstallationID": installationID})
+	_ = setupPage.Execute(w, view)
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	dash := newDashboard(s.cfg, s.store, s.engine)
 	mux.HandleFunc("/webhook", s.handleWebhook)
-	mux.HandleFunc("/", s.handleIndex)
-	mux.HandleFunc("/setup", s.handleSetup)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		s.handleIndex(w, r, dash)
+	})
+	mux.HandleFunc("/setup", func(w http.ResponseWriter, r *http.Request) {
+		s.handleSetup(w, r, dash)
+	})
+	mux.HandleFunc("/dashboard/static/style.css", handleStyle)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	if dash := newDashboard(s.cfg, s.store, s.engine); dash != nil {
+	if dash != nil {
 		dash.register(mux)
 	}
 	return mux

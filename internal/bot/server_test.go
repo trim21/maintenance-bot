@@ -397,8 +397,21 @@ func TestLandingAndSetupPages(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Fatalf("GET / content-type = %q", ct)
 	}
-	if !strings.Contains(rec.Body.String(), "https://github.com/apps/my-bot/installations/new") {
-		t.Fatalf("landing page missing install link: %s", rec.Body.String())
+	body := rec.Body.String()
+	if !strings.Contains(body, "https://github.com/apps/my-bot/installations/new") {
+		t.Fatalf("landing page missing install link: %s", body)
+	}
+	if !strings.Contains(body, "Merge queue") || !strings.Contains(body, ".github/maintenance-bot.yaml") {
+		t.Fatalf("landing page missing feature or setup description: %s", body)
+	}
+	if strings.Contains(body, "/dashboard/login") || strings.Contains(body, `href="/dashboard"`) {
+		t.Fatalf("landing page links to disabled dashboard: %s", body)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dashboard/static/style.css", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / dashboard style = %d", rec.Code)
 	}
 
 	rec = httptest.NewRecorder()
@@ -412,14 +425,49 @@ func TestLandingAndSetupPages(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /setup = %d", rec.Code)
 	}
-	body := rec.Body.String()
+	body = rec.Body.String()
 	if !strings.Contains(body, "<code>12345</code>") || !strings.Contains(body, ".github/maintenance-bot.yaml") {
 		t.Fatalf("setup page missing installation id or config hint: %s", body)
+	}
+	if strings.Contains(body, "/dashboard/login") || strings.Contains(body, `href="/dashboard"`) {
+		t.Fatalf("setup page links to disabled dashboard: %s", body)
 	}
 
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/setup?installation_id=%3Cscript%3Ealert(1)%3C/script%3E", nil))
 	if strings.Contains(rec.Body.String(), "<script>") {
 		t.Fatalf("setup page did not escape installation_id: %s", rec.Body.String())
+	}
+}
+
+func TestLandingAndSetupDashboardEntry(t *testing.T) {
+	st := newDashboardTestStore(t)
+	cfg := dashboardTestConfig()
+	s := &Server{cfg: cfg, store: st}
+	handler := s.Handler()
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	if !strings.Contains(body, "/dashboard/login") {
+		t.Fatalf("anonymous landing page missing dashboard login link: %s", body)
+	}
+	if strings.Contains(body, "Open dashboard") || strings.Contains(body, "Signed in as") {
+		t.Fatalf("anonymous landing page shows signed-in state: %s", body)
+	}
+
+	session, err := newDashboard(cfg, st, nil).issueSession("alice")
+	if err != nil {
+		t.Fatalf("issueSession: %v", err)
+	}
+	for _, path := range []string{"/", "/setup?installation_id=12345"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(&http.Cookie{Name: dashboardSessionCookie, Value: session})
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		body = rec.Body.String()
+		if !strings.Contains(body, `href="/dashboard"`) || !strings.Contains(body, "Signed in as <strong>alice</strong>") {
+			t.Fatalf("signed-in %s missing dashboard link or login: %s", path, body)
+		}
 	}
 }
