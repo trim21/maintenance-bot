@@ -19,7 +19,10 @@ internal/
     checks.go              check run upsert（Summary/Configuration/Merge Queue）与配置校验
     ruleset.go             读取分支 ruleset 要求、解析 allowed merge method
     engine.go              规则执行、label/merge/queue 状态机、rescan、队列状态 check
-    dashboard.go           GitHub App OAuth 登录、session、只读 dashboard 与 PR 规则调试页面
+    dashboard.go           dashboard 数据视图与 PR 规则调试 handler
+    dashboard_auth.go      GitHub App OAuth 登录、回调与 HMAC session
+    dashboard_templates.go go:embed 加载模板、模板函数与条件树渲染
+    templates/             dashboard HTML 模板与 style.css
     server.go              HTTP 路由、webhook 验签/去重、issue_comment 命令、持久化 webhook 事务
     worker.go              数据库 job worker：claim、lease、重试、启动恢复
     token.go               CLI 模式 token 客户端

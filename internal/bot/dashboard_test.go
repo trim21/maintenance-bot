@@ -364,3 +364,14 @@ func TestLoadDashboardConfigFromEnv(t *testing.T) {
 		t.Fatalf("session secret fallback = %q", cfg.DashboardSessionSecret)
 	}
 }
+
+func TestDashboardStyleRoute(t *testing.T) {
+	s := &Server{cfg: dashboardTestConfig()}
+	handler := s.Handler()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dashboard/static/style.css", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/css") ||
+		!strings.Contains(rec.Body.String(), ".condition-tree") {
+		t.Fatalf("style route = %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}

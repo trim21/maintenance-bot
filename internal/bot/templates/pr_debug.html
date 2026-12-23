@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PR rule debug - maintenance-bot</title>
+  <link rel="stylesheet" href="/dashboard/static/style.css">
+</head>
+<body>
+<header>
+  <nav><a href="/dashboard">Dashboard</a><a href="/dashboard/pr">PR debug</a></nav>
+  <nav><span class="muted">Signed in as <strong>{{.Login}}</strong></span><a href="/dashboard/logout">Logout</a></nav>
+</header>
+<main>
+<h1>PR rule debug</h1>
+<form method="get" action="/dashboard/pr">
+  <label>Repository
+    <input name="repo" value="{{.Repo}}" list="owned-repos" placeholder="owner/repo" required>
+    <datalist id="owned-repos">{{range .Repos}}<option value="{{.FullName}}">{{end}}</datalist>
+  </label>
+  <label>PR number
+    <input name="pr" value="{{if .PR}}{{.PR}}{{end}}" type="number" min="1" required>
+  </label>
+  <button type="submit">Evaluate</button>
+</form>
+<p class="muted">Read-only evaluation of the repository's current rules against the PR state. Nothing on GitHub is modified.</p>
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+{{if .State}}
+<h2>PR #{{.State.Number}}: {{.State.Title}}</h2>
+<table>
+<tbody>
+<tr><th>Author</th><td>{{.State.Author}}</td></tr>
+<tr><th>Branches</th><td><code>{{.State.HeadBranch}}</code> &rarr; <code>{{.State.BaseBranch}}</code></td></tr>
+<tr><th>Created</th><td>{{.CreatedAt}}</td></tr>
+<tr><th>Flags</th><td>{{if .State.Draft}}draft{{end}} {{if .State.Conflict}}conflict{{end}} {{if .State.Merged}}merged{{end}} {{if .State.Closed}}closed{{end}} <span class="muted">commits behind: {{.State.CommitsBehind}}</span></td></tr>
+<tr><th>Labels</th><td>{{range $label := .State.Labels}}<code>{{$label}}</code> {{else}}<span class="muted">-</span>{{end}}</td></tr>
+<tr><th>Approved by</th><td>{{range $i, $user := .State.ApprovedBy}}{{if $i}}, {{end}}{{$user}}{{else}}<span class="muted">-</span>{{end}}</td></tr>
+<tr><th>Changes requested by</th><td>{{range $i, $user := .State.ChangesRequestedBy}}{{if $i}}, {{end}}{{$user}}{{else}}<span class="muted">-</span>{{end}}</td></tr>
+<tr><th>Unresolved threads</th><td>{{.State.UnresolvedThreads}}{{if .State.ReviewDecision}} <span class="muted">(review decision: {{.State.ReviewDecision}})</span>{{end}}</td></tr>
+{{if .Checks}}<tr><th>Checks</th><td>{{range .Checks}}<div><code>{{.Name}}</code>: {{range $i, $state := .States}}{{if $i}}, {{end}}{{$state}}{{end}}</div>{{end}}</td></tr>{{end}}
+</tbody>
+</table>
+
+<h2>Rules ({{len .Evaluations}} evaluated)</h2>
+{{if .Evaluations}}
+{{range .Evaluations}}
+<details open>
+  <summary><strong>{{.Rule.Name}}</strong> — {{if .Result.Matched}}<span class="pass">matched</span>{{else}}<span class="fail">not matched</span>{{end}} <span class="muted">({{describeActions .Rule.Actions}})</span></summary>
+  {{renderCondition .Result}}
+  {{if .Implicit}}<div><strong>Implicit conditions</strong>{{range .Implicit}}{{renderCondition .}}{{end}}</div>{{end}}
+</details>
+{{end}}
+{{else}}<p class="empty">No pull request rules configured.</p>{{end}}
+{{end}}
+</main>
+</body>
+</html>
