@@ -96,7 +96,7 @@ func TestJobDedupClaimRetryAndLeaseRecovery(t *testing.T) {
 	if err != nil || claimed == nil || claimed.ID != id2 {
 		t.Fatalf("claim crashed job = %+v, %v", claimed, err)
 	}
-	if _, err := st.db.ExecContext(ctx, st.rebind(`UPDATE jobs SET lease_until = ? WHERE id = ?`), time.Now().Add(-time.Minute).UnixNano(), id2); err != nil {
+	if _, err := st.client.ExecContext(ctx, st.rebind(`UPDATE jobs SET lease_until = ? WHERE id = ?`), time.Now().Add(-time.Minute), id2); err != nil {
 		t.Fatal(err)
 	}
 	claimed, err = st.ClaimJob(ctx, "worker-recovery", time.Minute)

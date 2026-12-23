@@ -3,28 +3,29 @@ package store
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"time"
 
-	"github.com/jmoiron/sqlx"
+	"entgo.io/ent/dialect/sql"
+	"github.com/trim21/maintenance-bot/internal/store/ent"
+	"github.com/trim21/maintenance-bot/internal/store/ent/job"
+	"github.com/trim21/maintenance-bot/internal/store/ent/predicate"
 )
 
 type Job struct {
-	ID          string `db:"id"`
-	Kind        string `db:"kind"`
-	Payload     string `db:"payload"`
-	DedupKey    string `db:"dedup_key"`
-	Status      string `db:"status"`
-	Attempts    int    `db:"attempts"`
-	AvailableAt int64  `db:"available_at"`
-	LeaseUntil  int64  `db:"lease_until"`
-	LockedBy    string `db:"locked_by"`
-	LastError   string `db:"last_error"`
-	CreatedAt   int64  `db:"created_at"`
-	UpdatedAt   int64  `db:"updated_at"`
+	ID          string
+	Kind        string
+	Payload     string
+	DedupKey    string
+	Status      string
+	Attempts    int
+	AvailableAt time.Time
+	LeaseUntil  time.Time
+	LockedBy    string
+	LastError   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 func newJobID() string {
@@ -33,41 +34,33 @@ func newJobID() string {
 	return hex.EncodeToString(buf[:])
 }
 
-func upsertRepoTx(ctx context.Context, tx *sqlx.Tx, r Repo) error {
-	if r.FullName == "" || r.Owner == "" || r.Name == "" {
-		return fmt.Errorf("invalid repo %+v", r)
+func jobFromEnt(e *ent.Job) Job {
+	return Job{
+		ID:          e.ID,
+		Kind:        e.Kind,
+		Payload:     e.Payload,
+		DedupKey:    e.DedupKey,
+		Status:      e.Status,
+		Attempts:    e.Attempts,
+		AvailableAt: e.AvailableAt,
+		LeaseUntil:  e.LeaseUntil,
+		LockedBy:    e.LockedBy,
+		LastError:   e.LastError,
+		CreatedAt:   e.CreatedAt,
+		UpdatedAt:   e.UpdatedAt,
 	}
-	if r.DefaultBranch == "" {
-		r.DefaultBranch = "master"
-	}
-	r.UpdatedAt = time.Now().Unix()
-	_, err := tx.ExecContext(ctx, tx.Rebind(
-		`INSERT INTO repos (repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT (repo) DO UPDATE SET
-		   owner = excluded.owner,
-		   name = excluded.name,
-		   installation_id = excluded.installation_id,
-		   default_branch = excluded.default_branch,
-		   default_branch_sha = CASE WHEN excluded.default_branch_sha <> '' THEN excluded.default_branch_sha ELSE default_branch_sha END,
-		   updated_at = excluded.updated_at`,
-	), r.FullName, r.Owner, r.Name, r.InstallationID, r.DefaultBranch, r.DefaultBranchSHA, r.UpdatedAt)
-	if err != nil {
-		return fmt.Errorf("upsert repo: %w", err)
-	}
-	return nil
 }
 
-func insertJobTx(ctx context.Context, tx *sqlx.Tx, kind, payload, dedupKey string, availableAt time.Time) (string, bool, error) {
+func insertJobTx(ctx context.Context, tx *ent.Tx, kind, payload, dedupKey string, availableAt time.Time) (string, bool, error) {
 	now := time.Now()
 	if availableAt.IsZero() {
 		availableAt = now
 	}
 	if dedupKey != "" {
-		var count int
-		if err := tx.GetContext(ctx, &count, tx.Rebind(
-			`SELECT COUNT(*) FROM jobs WHERE dedup_key = ? AND status IN ('pending', 'running')`,
-		), dedupKey); err != nil {
+		count, err := tx.Job.Query().
+			Where(job.DedupKeyEQ(dedupKey), job.StatusIn("pending", "running")).
+			Count(ctx)
+		if err != nil {
 			return "", false, fmt.Errorf("check pending job %q: %w", dedupKey, err)
 		}
 		if count > 0 {
@@ -75,10 +68,20 @@ func insertJobTx(ctx context.Context, tx *sqlx.Tx, kind, payload, dedupKey strin
 		}
 	}
 	id := newJobID()
-	_, err := tx.ExecContext(ctx, tx.Rebind(
-		`INSERT INTO jobs (id, kind, payload, dedup_key, status, attempts, available_at, lease_until, locked_by, last_error, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, 'pending', 0, ?, 0, '', '', ?, ?)`,
-	), id, kind, payload, dedupKey, availableAt.UnixNano(), now.UnixNano(), now.UnixNano())
+	_, err := tx.Job.Create().
+		SetID(id).
+		SetKind(kind).
+		SetPayload(payload).
+		SetDedupKey(dedupKey).
+		SetStatus("pending").
+		SetAttempts(0).
+		SetAvailableAt(availableAt).
+		SetLeaseUntil(time.Time{}).
+		SetLockedBy("").
+		SetLastError("").
+		SetCreatedAt(now).
+		SetUpdatedAt(now).
+		Save(ctx)
 	if err != nil {
 		return "", false, fmt.Errorf("insert job: %w", err)
 	}
@@ -95,16 +98,16 @@ type JobInput struct {
 // AcceptWebhook atomically records a webhook delivery, optional repo update,
 // and its durable jobs. It returns false when the delivery was already recorded.
 func (s *Store) AcceptWebhook(ctx context.Context, deliveryID string, repo *Repo, jobs []JobInput) (bool, error) {
-	tx, err := s.db.BeginTxx(ctx, nil)
+	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin webhook transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	if deliveryID != "" {
-		res, err := tx.ExecContext(ctx, tx.Rebind(
-			`INSERT INTO deliveries (delivery_id, created_at) VALUES (?, ?) ON CONFLICT (delivery_id) DO NOTHING`,
-		), deliveryID, time.Now().Unix())
+		res, err := tx.ExecContext(ctx, s.rebind(
+			`INSERT INTO deliveries (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING`,
+		), deliveryID, time.Now())
 		if err != nil {
 			return false, fmt.Errorf("insert delivery: %w", err)
 		}
@@ -117,12 +120,12 @@ func (s *Store) AcceptWebhook(ctx context.Context, deliveryID string, repo *Repo
 		}
 	}
 	if repo != nil {
-		if err := upsertRepoTx(ctx, tx, *repo); err != nil {
+		if err := upsertRepo(ctx, tx.Repo, *repo); err != nil {
 			return false, err
 		}
 	}
-	for _, job := range jobs {
-		if _, _, err := insertJobTx(ctx, tx, job.Kind, job.Payload, job.DedupKey, job.AvailableAt); err != nil {
+	for _, j := range jobs {
+		if _, _, err := insertJobTx(ctx, tx, j.Kind, j.Payload, j.DedupKey, j.AvailableAt); err != nil {
 			return false, err
 		}
 	}
@@ -133,21 +136,19 @@ func (s *Store) AcceptWebhook(ctx context.Context, deliveryID string, repo *Repo
 }
 
 func (s *Store) GetJob(ctx context.Context, id string) (*Job, error) {
-	var job Job
-	err := s.db.GetContext(ctx, &job, s.rebind(
-		`SELECT id, kind, payload, dedup_key, status, attempts, available_at, lease_until, locked_by, last_error, created_at, updated_at FROM jobs WHERE id = ?`,
-	), id)
-	if errors.Is(err, sql.ErrNoRows) {
+	e, err := s.client.Job.Query().Where(job.IDEQ(id)).Only(ctx)
+	if ent.IsNotFound(err) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get job: %w", err)
 	}
-	return &job, nil
+	j := jobFromEnt(e)
+	return &j, nil
 }
 
 func (s *Store) EnqueueJob(ctx context.Context, kind, payload, dedupKey string, availableAt time.Time) (string, bool, error) {
-	tx, err := s.db.BeginTxx(ctx, nil)
+	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return "", false, fmt.Errorf("begin enqueue job transaction: %w", err)
 	}
@@ -166,10 +167,21 @@ func (s *Store) EnqueueJob(ctx context.Context, kind, payload, dedupKey string, 
 }
 
 func (s *Store) SetJobAvailableAt(ctx context.Context, id string, at time.Time) error {
-	if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE jobs SET available_at = ?, updated_at = ? WHERE id = ?`), at.UnixNano(), time.Now().UnixNano(), id); err != nil {
+	if _, err := s.client.Job.Update().
+		Where(job.IDEQ(id)).
+		SetAvailableAt(at).
+		SetUpdatedAt(time.Now()).
+		Save(ctx); err != nil {
 		return fmt.Errorf("set job available_at: %w", err)
 	}
 	return nil
+}
+
+func claimableJobPredicate(now time.Time) predicate.Job {
+	return job.Or(
+		job.StatusEQ("pending"),
+		job.And(job.StatusEQ("running"), job.LeaseUntilLTE(now)),
+	)
 }
 
 func (s *Store) ClaimJob(ctx context.Context, workerID string, lease time.Duration) (*Job, error) {
@@ -177,53 +189,51 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, lease time.Durati
 		lease = 5 * time.Minute
 	}
 	now := time.Now()
-	tx, err := s.db.BeginTxx(ctx, nil)
+	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin claim job transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	query := `SELECT id, kind, payload, dedup_key, status, attempts, available_at, lease_until, locked_by, last_error, created_at, updated_at
-		FROM jobs
-		WHERE available_at <= ? AND (status = 'pending' OR (status = 'running' AND lease_until <= ?))
-		ORDER BY available_at ASC, created_at ASC
-		LIMIT 1`
+	query := tx.Job.Query().
+		Where(job.AvailableAtLTE(now), claimableJobPredicate(now)).
+		Order(job.ByAvailableAt(), job.ByCreatedAt()).
+		Limit(1)
 	if s.driver == "postgres" {
-		query += " FOR UPDATE SKIP LOCKED"
+		query = query.ForUpdate(sql.WithLockAction(sql.SkipLocked))
 	}
-	var job Job
-	err = tx.GetContext(ctx, &job, tx.Rebind(query), now.UnixNano(), now.UnixNano())
-	if errors.Is(err, sql.ErrNoRows) {
+	entity, err := query.First(ctx)
+	if ent.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("select claimable job: %w", err)
 	}
-	lockUntil := now.Add(lease).UnixNano()
-	res, err := tx.ExecContext(ctx, tx.Rebind(
-		`UPDATE jobs
-		 SET status = 'running', attempts = attempts + 1, lease_until = ?, locked_by = ?, updated_at = ?
-		 WHERE id = ? AND (status = 'pending' OR (status = 'running' AND lease_until <= ?))`,
-	), lockUntil, workerID, now.UnixNano(), job.ID, now.UnixNano())
+	lockUntil := now.Add(lease)
+	n, err := tx.Job.Update().
+		Where(job.IDEQ(entity.ID), claimableJobPredicate(now)).
+		SetStatus("running").
+		AddAttempts(1).
+		SetLeaseUntil(lockUntil).
+		SetLockedBy(workerID).
+		SetUpdatedAt(now).
+		Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("claim job: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, err
 	}
 	if n == 0 {
 		return nil, nil
 	}
-	job.Status = "running"
-	job.Attempts++
-	job.LeaseUntil = lockUntil
-	job.LockedBy = workerID
-	job.UpdatedAt = now.UnixNano()
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit claim job: %w", err)
 	}
-	return &job, nil
+	j := jobFromEnt(entity)
+	j.Status = "running"
+	j.Attempts++
+	j.LeaseUntil = lockUntil
+	j.LockedBy = workerID
+	j.UpdatedAt = now
+	return &j, nil
 }
 
 func (s *Store) RenewJobLease(ctx context.Context, id, workerID string, lease time.Duration) error {
@@ -231,15 +241,13 @@ func (s *Store) RenewJobLease(ctx context.Context, id, workerID string, lease ti
 		lease = 2 * time.Minute
 	}
 	now := time.Now()
-	res, err := s.db.ExecContext(ctx, s.rebind(
-		`UPDATE jobs SET lease_until = ?, updated_at = ? WHERE id = ? AND locked_by = ? AND status = 'running'`,
-	), now.Add(lease).UnixNano(), now.UnixNano(), id, workerID)
+	n, err := s.client.Job.Update().
+		Where(job.IDEQ(id), job.LockedByEQ(workerID), job.StatusEQ("running")).
+		SetLeaseUntil(now.Add(lease)).
+		SetUpdatedAt(now).
+		Save(ctx)
 	if err != nil {
 		return fmt.Errorf("renew job lease: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
 	}
 	if n == 0 {
 		return fmt.Errorf("renew job lease %s: lease lost", id)
@@ -248,15 +256,11 @@ func (s *Store) RenewJobLease(ctx context.Context, id, workerID string, lease ti
 }
 
 func (s *Store) CompleteJob(ctx context.Context, id, workerID string) error {
-	res, err := s.db.ExecContext(ctx, s.rebind(
-		`DELETE FROM jobs WHERE id = ? AND locked_by = ?`,
-	), id, workerID)
+	n, err := s.client.Job.Delete().
+		Where(job.IDEQ(id), job.LockedByEQ(workerID)).
+		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("complete job: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
 	}
 	if n == 0 {
 		return fmt.Errorf("complete job %s: lease lost", id)
@@ -269,17 +273,17 @@ func (s *Store) RetryJob(ctx context.Context, id, workerID, lastError string, re
 		retryAfter = 0
 	}
 	now := time.Now()
-	res, err := s.db.ExecContext(ctx, s.rebind(
-		`UPDATE jobs
-		 SET status = 'pending', available_at = ?, lease_until = 0, locked_by = '', last_error = ?, updated_at = ?
-		 WHERE id = ? AND locked_by = ?`,
-	), now.Add(retryAfter).UnixNano(), lastError, now.UnixNano(), id, workerID)
+	n, err := s.client.Job.Update().
+		Where(job.IDEQ(id), job.LockedByEQ(workerID)).
+		SetStatus("pending").
+		SetAvailableAt(now.Add(retryAfter)).
+		SetLeaseUntil(time.Time{}).
+		SetLockedBy("").
+		SetLastError(lastError).
+		SetUpdatedAt(now).
+		Save(ctx)
 	if err != nil {
 		return fmt.Errorf("retry job: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
 	}
 	if n == 0 {
 		return fmt.Errorf("retry job %s: lease lost", id)

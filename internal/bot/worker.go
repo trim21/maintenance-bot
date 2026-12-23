@@ -104,7 +104,7 @@ func (s *Server) runClaimedJob(workerID string, record *store.Job) {
 		return
 	}
 	if job.DiscoveredAt == 0 {
-		job.DiscoveredAt = record.CreatedAt
+		job.DiscoveredAt = record.CreatedAt.UnixNano()
 	}
 	if job.Repo.FullName != "" {
 		stored, err := s.store.GetRepo(s.ctx, job.Repo.FullName)

@@ -646,7 +646,7 @@ func (s *Server) RunScanner(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cutoff := time.Now().Add(-s.cfg.ScanInterval).Unix()
+			cutoff := time.Now().Add(-s.cfg.ScanInterval)
 			repos, err := s.store.ListIdleRepos(ctx, cutoff)
 			if err != nil {
 				log.Warn().Err(err).Msg("scan: list idle repos failed")

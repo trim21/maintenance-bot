@@ -54,7 +54,7 @@ func TestInitializeMigrationStateClearsLegacySchedule(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	cfg := testMigrationConfig()
-	makeRepo := func(name, state string, next int64, errText string) store.Repo {
+	makeRepo := func(name, state string, next time.Time, errText string) store.Repo {
 		t.Helper()
 		repo := store.Repo{FullName: "o/" + name, Owner: "o", Name: name, InstallationID: 1, DefaultBranch: "master"}
 		if err := st.UpsertRepo(ctx, repo); err != nil {
@@ -68,10 +68,10 @@ func TestInitializeMigrationStateClearsLegacySchedule(t *testing.T) {
 		}
 		return repo
 	}
-	makeRepo("pending", migrationStateNotCreated, 999, "")
-	makeRepo("retry", migrationStateNotCreated, 555, "temporary error")
-	makeRepo("open", migrationStateOpen, 999, "")
-	freshRepo := makeRepo("fresh", "", 0, "")
+	makeRepo("pending", migrationStateNotCreated, time.Unix(999, 0), "")
+	makeRepo("retry", migrationStateNotCreated, time.Unix(555, 0), "temporary error")
+	makeRepo("open", migrationStateOpen, time.Unix(999, 0), "")
+	freshRepo := makeRepo("fresh", "", time.Time{}, "")
 	engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
 	if err := engine.InitializeMigrationState(ctx); err != nil {
 		t.Fatalf("InitializeMigrationState: %v", err)
@@ -80,8 +80,8 @@ func TestInitializeMigrationStateClearsLegacySchedule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pending.MigrationNextAttemptAt != 0 {
-		t.Fatalf("pending next attempt = %d, want 0", pending.MigrationNextAttemptAt)
+	if !pending.MigrationNextAttemptAt.IsZero() {
+		t.Fatalf("pending next attempt = %v, want zero", pending.MigrationNextAttemptAt)
 	}
 	if migrationCandidateDue(*pending, migrationDueAt("o/pending", cfg).Add(-time.Second), cfg) {
 		t.Fatal("pending repo should not be due before its computed schedule")
@@ -93,21 +93,21 @@ func TestInitializeMigrationStateClearsLegacySchedule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if retry.MigrationNextAttemptAt != 555 || retry.MigrationError != "temporary error" {
+	if !retry.MigrationNextAttemptAt.Equal(time.Unix(555, 0)) || retry.MigrationError != "temporary error" {
 		t.Fatalf("retry state changed: %+v", retry)
 	}
 	open, err := st.GetRepo(ctx, "o/open")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if open.MigrationNextAttemptAt != 999 || open.MigrationState != migrationStateOpen {
+	if !open.MigrationNextAttemptAt.Equal(time.Unix(999, 0)) || open.MigrationState != migrationStateOpen {
 		t.Fatalf("open state changed: %+v", open)
 	}
 	fresh, err := st.GetRepo(ctx, "o/fresh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh.MigrationState != "" || fresh.MigrationNextAttemptAt != 0 || freshRepo.MigrationState != "" {
+	if fresh.MigrationState != "" || !fresh.MigrationNextAttemptAt.IsZero() || freshRepo.MigrationState != "" {
 		t.Fatalf("fresh repo was modified before first attempt: %+v", fresh)
 	}
 	if !migrationCandidateDue(*fresh, migrationDueAt("o/fresh", cfg), cfg) {
@@ -257,8 +257,8 @@ func TestRunMigrationTickCreatesMigrationPR(t *testing.T) {
 	}
 	if got.MigrationState != migrationStateOpen || got.MigrationPRNumber != 12 ||
 		got.MigrationPRURL != "https://github.com/o/r/pull/12" || got.MigrationBranch != migrationBranch ||
-		got.MigrationLegacySHA != "legacysha" || got.MigrationCreatedAt != now.Unix() ||
-		got.MigrationNextAttemptAt != now.Add(migrationCheckInterval).Unix() || got.MigrationError != "" {
+		got.MigrationLegacySHA != "legacysha" || !got.MigrationCreatedAt.Equal(now) ||
+		!got.MigrationNextAttemptAt.Equal(now.Add(migrationCheckInterval)) || got.MigrationError != "" {
 		t.Fatalf("repo migration state = %+v", got)
 	}
 	mu.Lock()
@@ -316,7 +316,7 @@ func TestRunMigrationTickSkipsExistingConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.MigrationState != migrationStateSkipped || got.MigrationNextAttemptAt != 0 {
+	if got.MigrationState != migrationStateSkipped || !got.MigrationNextAttemptAt.IsZero() {
 		t.Fatalf("migration state = %+v", got)
 	}
 }
@@ -476,7 +476,7 @@ func TestRunMigrationTickSkipsUnmigratableConfigSyntax(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.MigrationState != migrationStateSkipped || got.MigrationNextAttemptAt != 0 {
+			if got.MigrationState != migrationStateSkipped || !got.MigrationNextAttemptAt.IsZero() {
 				t.Fatalf("migration state = %+v", got)
 			}
 			if writes != 0 {
@@ -560,7 +560,7 @@ func TestRunMigrationTickSkipsRepositoryWithoutPullRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.MigrationState != migrationStateSkipped || got.MigrationError != migrationUnavailableReason || got.MigrationNextAttemptAt != 0 {
+	if got.MigrationState != migrationStateSkipped || got.MigrationError != migrationUnavailableReason || !got.MigrationNextAttemptAt.IsZero() {
 		t.Fatalf("migration state = %+v", got)
 	}
 }
@@ -579,7 +579,7 @@ func TestRefreshMigrationPRSkipsDisabledRepoAndDeletesBranch(t *testing.T) {
 	repo.MigrationState = migrationStateOpen
 	repo.MigrationPRNumber = 12
 	repo.MigrationBranch = migrationFallbackBranch
-	repo.MigrationNextAttemptAt = 100
+	repo.MigrationNextAttemptAt = time.Unix(100, 0)
 	if err := st.UpdateRepoMigration(ctx, repo); err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +612,7 @@ func TestRefreshMigrationPRSkipsDisabledRepoAndDeletesBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.MigrationState != migrationStateSkipped || got.MigrationError != migrationUnavailableReason || got.MigrationNextAttemptAt != 0 {
+	if got.MigrationState != migrationStateSkipped || got.MigrationError != migrationUnavailableReason || !got.MigrationNextAttemptAt.IsZero() {
 		t.Fatalf("migration state = %+v", got)
 	}
 }
@@ -675,7 +675,7 @@ func TestRefreshMigrationPRUpdatesLegacyTitle(t *testing.T) {
 			}
 			repo.MigrationState = migrationStateOpen
 			repo.MigrationPRNumber = 12
-			repo.MigrationNextAttemptAt = 100
+			repo.MigrationNextAttemptAt = time.Unix(100, 0)
 			if err := st.UpdateRepoMigration(ctx, repo); err != nil {
 				t.Fatal(err)
 			}
@@ -720,7 +720,7 @@ func TestRefreshMigrationPRUpdatesLegacyTitle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.MigrationState != migrationStateOpen || got.MigrationNextAttemptAt != time.Unix(200, 0).Add(migrationCheckInterval).Unix() {
+			if got.MigrationState != migrationStateOpen || !got.MigrationNextAttemptAt.Equal(time.Unix(200, 0).Add(migrationCheckInterval)) {
 				t.Fatalf("state = %+v", got)
 			}
 		})
@@ -750,7 +750,7 @@ func TestRefreshMigrationPRUpdatesTerminalState(t *testing.T) {
 			}
 			repo.MigrationState = migrationStateOpen
 			repo.MigrationPRNumber = 12
-			repo.MigrationNextAttemptAt = 100
+			repo.MigrationNextAttemptAt = time.Unix(100, 0)
 			if err := st.UpdateRepoMigration(ctx, repo); err != nil {
 				t.Fatal(err)
 			}
@@ -776,7 +776,7 @@ func TestRefreshMigrationPRUpdatesTerminalState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.MigrationState != tc.want || got.MigrationNextAttemptAt != 0 {
+			if got.MigrationState != tc.want || !got.MigrationNextAttemptAt.IsZero() {
 				t.Fatalf("state = %+v, want %s", got, tc.want)
 			}
 		})

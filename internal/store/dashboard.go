@@ -3,58 +3,106 @@ package store
 import (
 	"context"
 	"fmt"
+
+	entsql "entgo.io/ent/dialect/sql"
+
+	"github.com/trim21/maintenance-bot/internal/store/ent/job"
+	"github.com/trim21/maintenance-bot/internal/store/ent/queueblock"
+	"github.com/trim21/maintenance-bot/internal/store/ent/queueentry"
+	"github.com/trim21/maintenance-bot/internal/store/ent/repo"
 )
 
+func (s *Store) repoIDsByOwner(ctx context.Context, owner string) ([]string, error) {
+	entities, err := s.client.Repo.Query().
+		Where(repo.OwnerEqualFold(owner)).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entities))
+	for _, e := range entities {
+		names = append(names, e.ID)
+	}
+	return names, nil
+}
+
 func (s *Store) ListReposByOwner(ctx context.Context, owner string) ([]Repo, error) {
-	var repos []Repo
-	err := s.db.SelectContext(ctx, &repos, s.rebind(
-		`SELECT `+repoColumns+` FROM repos WHERE LOWER(owner) = LOWER(?) ORDER BY repo`,
-	), owner)
+	entities, err := s.client.Repo.Query().
+		Where(repo.OwnerEqualFold(owner)).
+		Order(repo.ByID()).
+		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list repos by owner: %w", err)
 	}
-	return repos, nil
+	return reposFromEnt(entities), nil
 }
 
 func (s *Store) ListQueueEntriesByOwner(ctx context.Context, owner string) ([]QueueEntry, error) {
-	var entries []QueueEntry
-	err := s.db.SelectContext(ctx, &entries, s.rebind(
-		`SELECT q.repo, q.queue_name, q.pr_number, q.enqueued_at
-		 FROM queue_entries q
-		 JOIN repos r ON r.repo = q.repo
-		 WHERE LOWER(r.owner) = LOWER(?)
-		 ORDER BY q.repo, q.queue_name, q.enqueued_at, q.pr_number`,
-	), owner)
+	names, err := s.repoIDsByOwner(ctx, owner)
 	if err != nil {
 		return nil, fmt.Errorf("list queue entries by owner: %w", err)
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	entities, err := s.client.QueueEntry.Query().
+		Where(queueentry.RepoIn(names...)).
+		Order(
+			queueentry.ByRepo(),
+			queueentry.ByQueueName(),
+			queueentry.ByEnqueuedAt(),
+			queueentry.ByPrNumber(),
+		).
+		All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list queue entries by owner: %w", err)
+	}
+	entries := make([]QueueEntry, 0, len(entities))
+	for _, e := range entities {
+		entries = append(entries, queueEntryFromEnt(e))
 	}
 	return entries, nil
 }
 
 func (s *Store) ListQueueBlocksByOwner(ctx context.Context, owner string) ([]QueueBlock, error) {
-	var blocks []QueueBlock
-	err := s.db.SelectContext(ctx, &blocks, s.rebind(
-		`SELECT b.repo, b.pr_number, b.head_sha, b.reason, b.updated_at
-		 FROM queue_blocks b
-		 JOIN repos r ON r.repo = b.repo
-		 WHERE LOWER(r.owner) = LOWER(?)
-		 ORDER BY b.updated_at DESC, b.repo, b.pr_number`,
-	), owner)
+	names, err := s.repoIDsByOwner(ctx, owner)
 	if err != nil {
 		return nil, fmt.Errorf("list queue blocks by owner: %w", err)
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	entities, err := s.client.QueueBlock.Query().
+		Where(queueblock.RepoIn(names...)).
+		Order(
+			queueblock.ByUpdatedAt(entsql.OrderDesc()),
+			queueblock.ByRepo(),
+			queueblock.ByPrNumber(),
+		).
+		All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list queue blocks by owner: %w", err)
+	}
+	blocks := make([]QueueBlock, 0, len(entities))
+	for _, e := range entities {
+		blocks = append(blocks, queueBlockFromEnt(e))
 	}
 	return blocks, nil
 }
 
 func (s *Store) ListJobs(ctx context.Context) ([]Job, error) {
-	var jobs []Job
-	err := s.db.SelectContext(ctx, &jobs,
-		`SELECT id, kind, payload, dedup_key, status, attempts, available_at, lease_until, locked_by, last_error, created_at, updated_at
-		 FROM jobs
-		 ORDER BY updated_at DESC, created_at DESC`,
-	)
+	entities, err := s.client.Job.Query().
+		Order(
+			job.ByUpdatedAt(entsql.OrderDesc()),
+			job.ByCreatedAt(entsql.OrderDesc()),
+		).
+		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list jobs: %w", err)
+	}
+	jobs := make([]Job, 0, len(entities))
+	for _, e := range entities {
+		jobs = append(jobs, jobFromEnt(e))
 	}
 	return jobs, nil
 }
