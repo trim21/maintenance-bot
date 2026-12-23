@@ -41,6 +41,8 @@
 
 如果需要让 Bot 前置校验分支 ruleset（allowed merge methods、required approving review count、code owner / required reviewers、review thread resolution、required status checks、extra approval for unattributed changes），还需要授予读取仓库分支规则 API 的权限（GitHub App 的 Repository permissions 中开启 `Administration: Read` 通常涵盖该 API；不同账户的可用权限以 GitHub 页面为准）。没有该权限或 API 返回 403/404 时，Bot 会记录日志并降级为只按配置条件和 GitHub 合并 API 行为处理。
 
+统计审批（`approved-by` / `approved-count` 以及 ruleset 的 `required_approving_review_count`）时，Bot 还会通过 `GET /repos/{owner}/{repo}/collaborators/{username}/permission` 校验每个批准者是否拥有仓库写权限（`admin` / `maintain` / `write`），只统计针对当前 head commit 的批准。该接口通常也需要 `Administration: Read`；如果缺少权限或接口返回非 404 错误，读取 PR 状态会失败并按任务重试处理，不会把未经校验的批准计入。
+
 ### Webhook 与事件
 
 在创建页面的 `Subscribe to events` 中至少勾选下面这些事件（括号内是 webhook payload 的 `X-GitHub-Event` 名称）：

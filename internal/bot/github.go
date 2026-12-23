@@ -121,7 +121,7 @@ func fetchPRState(ctx context.Context, rest *github.Client, v4 *githubv4.Client,
 	}
 	state.CommitsBehind = commitsBehind
 
-	approvedBy, changesRequestedBy, err := fetchReviewers(ctx, rest, owner, repo, number)
+	approvedBy, changesRequestedBy, err := fetchReviewers(ctx, rest, owner, repo, number, state.HeadSHA)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -169,8 +169,13 @@ func fetchCommitsBehind(ctx context.Context, rest *github.Client, owner, repo st
 	return cmp.GetBehindBy(), nil
 }
 
-func fetchReviewers(ctx context.Context, rest *github.Client, owner, repo string, number int) (approved, changesRequested []string, err error) {
-	latest := make(map[string]string)
+type reviewerDecision struct {
+	state    string
+	commitID string
+}
+
+func fetchReviewers(ctx context.Context, rest *github.Client, owner, repo string, number int, headSHA string) (approved, changesRequested []string, err error) {
+	latest := make(map[string]reviewerDecision)
 	opts := &github.ListOptions{PerPage: 100}
 	for page := 0; page < 10; page++ {
 		reviews, resp, err := rest.PullRequests.ListReviews(ctx, owner, repo, number, opts)
@@ -184,9 +189,9 @@ func fetchReviewers(ctx context.Context, rest *github.Client, owner, repo string
 			}
 			switch review.GetState() {
 			case "APPROVED":
-				latest[login] = "APPROVED"
+				latest[login] = reviewerDecision{state: "APPROVED", commitID: review.GetCommitID()}
 			case "CHANGES_REQUESTED":
-				latest[login] = "CHANGES_REQUESTED"
+				latest[login] = reviewerDecision{state: "CHANGES_REQUESTED"}
 			case "DISMISSED":
 				delete(latest, login)
 			case "COMMENTED", "PENDING":
@@ -197,10 +202,19 @@ func fetchReviewers(ctx context.Context, rest *github.Client, owner, repo string
 		}
 		opts.Page = resp.NextPage
 	}
-	for login, reviewState := range latest {
-		switch reviewState {
+	for login, decision := range latest {
+		switch decision.state {
 		case "APPROVED":
-			approved = append(approved, login)
+			if decision.commitID != headSHA {
+				continue
+			}
+			allowed, permErr := reviewerHasWriteAccess(ctx, rest, owner, repo, login)
+			if permErr != nil {
+				return nil, nil, permErr
+			}
+			if allowed {
+				approved = append(approved, login)
+			}
 		case "CHANGES_REQUESTED":
 			changesRequested = append(changesRequested, login)
 		}
@@ -208,6 +222,22 @@ func fetchReviewers(ctx context.Context, rest *github.Client, owner, repo string
 	sort.Strings(approved)
 	sort.Strings(changesRequested)
 	return approved, changesRequested, nil
+}
+
+func reviewerHasWriteAccess(ctx context.Context, rest *github.Client, owner, repo, login string) (bool, error) {
+	level, _, err := rest.Repositories.GetPermissionLevel(ctx, owner, repo, login)
+	if err != nil {
+		if isNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get repository permission %s/%s %s: %w", owner, repo, login, err)
+	}
+	switch strings.ToLower(level.GetPermission()) {
+	case "admin", "maintain", "write":
+		return true, nil
+	default:
+		return false, nil
+	}
 }
 
 func fetchChecks(ctx context.Context, rest *github.Client, owner, repo, sha string) (map[string][]rules.CheckState, error) {
