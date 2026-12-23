@@ -23,6 +23,7 @@ import (
 const (
 	maxQueueLoopSteps = 50
 	repoLockTTL       = 10 * time.Minute
+	queueHeadPlanTTL  = 10 * time.Minute
 )
 
 var ErrRepoLocked = errors.New("repository is locked by another worker")
@@ -39,6 +40,20 @@ type cachedConfig struct {
 	err  error
 }
 
+type queuePlanKey struct {
+	repo  string
+	queue string
+}
+
+type queueHeadPlan struct {
+	cfg             *rules.Config
+	pr              int
+	headSHA         string
+	requiredChecks  map[string]struct{}
+	waitingOnChecks bool
+	updatedAt       time.Time
+}
+
 type Engine struct {
 	store      *store.Store
 	clients    githubapp.ClientCreator
@@ -49,6 +64,9 @@ type Engine struct {
 
 	reqMu    sync.Mutex
 	reqCache map[string]cachedRequirements
+
+	queuePlanMu sync.Mutex
+	queuePlans  map[queuePlanKey]queueHeadPlan
 
 	clientMu    sync.Mutex
 	clientCache map[int64]*clientPair
@@ -67,6 +85,7 @@ func NewEngine(st *store.Store, clients githubapp.ClientCreator, configPath stri
 		configPath:  configPath,
 		cfgCache:    make(map[string]cachedConfig),
 		reqCache:    make(map[string]cachedRequirements),
+		queuePlans:  make(map[queuePlanKey]queueHeadPlan),
 		clientCache: make(map[int64]*clientPair),
 		lockOwner:   hex.EncodeToString(random[:]),
 	}
@@ -122,6 +141,13 @@ func (e *Engine) InvalidateConfig(fullName string) {
 	e.reqMu.Lock()
 	clear(e.reqCache)
 	e.reqMu.Unlock()
+	e.queuePlanMu.Lock()
+	for key := range e.queuePlans {
+		if key.repo == fullName {
+			delete(e.queuePlans, key)
+		}
+	}
+	e.queuePlanMu.Unlock()
 }
 
 func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *store.Repo) (*rules.Config, error) {
@@ -862,11 +888,179 @@ func (e *Engine) removeFromQueues(ctx context.Context, repo *store.Repo, cp *cli
 	return true, nil
 }
 
+type queueHeadRef struct {
+	pr int
+}
+
+type queueEventTarget struct {
+	PR         int
+	CheckOnly  bool
+	CheckNames []string
+	HeadSHA    string
+}
+
+type queueTriggerState struct {
+	targets     []queueEventTarget
+	beforeHeads map[string]queueHeadRef
+	afterHeads  map[string]queueHeadRef
+}
+
+func buildQueueDecisions(trigger *queueTriggerState) map[string]*queueEventTarget {
+	affects := make(map[string]*queueEventTarget)
+	if trigger == nil {
+		return affects
+	}
+	for _, target := range trigger.targets {
+		if target.PR <= 0 {
+			continue
+		}
+		for queueName, before := range trigger.beforeHeads {
+			if before.pr != target.PR {
+				continue
+			}
+			after, stillHead := trigger.afterHeads[queueName]
+			eligible := stillHead && after.pr == target.PR &&
+				target.CheckOnly && len(target.CheckNames) > 0 && target.HeadSHA != ""
+			addQueueDecision(affects, queueName, target, eligible)
+		}
+		for queueName, after := range trigger.afterHeads {
+			if after.pr != target.PR {
+				continue
+			}
+			if before, wasHead := trigger.beforeHeads[queueName]; wasHead && before.pr == target.PR {
+				continue
+			}
+			addQueueDecision(affects, queueName, target, false)
+		}
+	}
+	return affects
+}
+
+func addQueueDecision(affects map[string]*queueEventTarget, queueName string, target queueEventTarget, eligible bool) {
+	existing, ok := affects[queueName]
+	if !ok {
+		if !eligible {
+			affects[queueName] = nil
+			return
+		}
+		copied := target
+		copied.CheckNames = mergeCheckNames(nil, target.CheckNames)
+		affects[queueName] = &copied
+		return
+	}
+	if existing == nil || !eligible || existing.PR != target.PR {
+		affects[queueName] = nil
+		return
+	}
+	existing.CheckOnly = existing.CheckOnly && target.CheckOnly
+	existing.CheckNames = mergeCheckNames(existing.CheckNames, target.CheckNames)
+	if existing.HeadSHA != target.HeadSHA {
+		existing.HeadSHA = ""
+	}
+}
+
+func (e *Engine) queuesToProcess(cfg *rules.Config, repoName string, affects map[string]*queueEventTarget) []string {
+	names := make([]string, 0, len(affects))
+	for queueName, target := range affects {
+		if target == nil || e.queueHeadNeedsCheck(cfg, repoName, queueName, *target) {
+			names = append(names, queueName)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (e *Engine) queueHeadNeedsCheck(cfg *rules.Config, repoName, queueName string, target queueEventTarget) bool {
+	if !target.CheckOnly || len(target.CheckNames) == 0 || target.HeadSHA == "" {
+		return true
+	}
+	plan, ok := e.getQueueHeadPlan(repoName, queueName)
+	if !ok || plan.cfg != cfg || plan.pr != target.PR || plan.headSHA != target.HeadSHA ||
+		!plan.waitingOnChecks || time.Since(plan.updatedAt) > queueHeadPlanTTL {
+		return true
+	}
+	for _, name := range target.CheckNames {
+		if _, ok := plan.requiredChecks[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) getQueueHeadPlan(repoName, queueName string) (queueHeadPlan, bool) {
+	e.queuePlanMu.Lock()
+	defer e.queuePlanMu.Unlock()
+	plan, ok := e.queuePlans[queuePlanKey{repo: repoName, queue: queueName}]
+	return plan, ok
+}
+
+func (e *Engine) markQueueHeadWaitingChecks(repoName, queueName string, pr int, headSHA string) {
+	e.queuePlanMu.Lock()
+	defer e.queuePlanMu.Unlock()
+	key := queuePlanKey{repo: repoName, queue: queueName}
+	plan, ok := e.queuePlans[key]
+	if !ok || plan.pr != pr || plan.headSHA != headSHA {
+		return
+	}
+	plan.waitingOnChecks = true
+	e.queuePlans[key] = plan
+}
+
+func (e *Engine) clearQueueHeadPlan(repoName, queueName string) {
+	e.queuePlanMu.Lock()
+	delete(e.queuePlans, queuePlanKey{repo: repoName, queue: queueName})
+	e.queuePlanMu.Unlock()
+}
+
+func (e *Engine) recordQueueHeadPlan(repoName, queueName string, cfg *rules.Config, pr int, state *rules.PRState, requirements branchRequirements, requirementsKnown bool) {
+	if cfg == nil || state == nil || !requirementsKnown {
+		e.clearQueueHeadPlan(repoName, queueName)
+		return
+	}
+	required := make(map[string]struct{})
+	for _, rule := range cfg.PullRequestRules {
+		if rule.Actions.Queue == nil || rule.Actions.Queue.Name != queueName {
+			continue
+		}
+		for _, checkName := range rules.CollectCheckNames(rule.Conditions) {
+			required[checkName] = struct{}{}
+		}
+	}
+	for _, checkName := range requirements.RequiredStatusChecks {
+		required[checkName] = struct{}{}
+	}
+	e.queuePlanMu.Lock()
+	e.queuePlans[queuePlanKey{repo: repoName, queue: queueName}] = queueHeadPlan{
+		cfg:            cfg,
+		pr:             pr,
+		headSHA:        state.HeadSHA,
+		requiredChecks: required,
+		updatedAt:      time.Now(),
+	}
+	e.queuePlanMu.Unlock()
+}
+
+func (e *Engine) snapshotQueueHeads(ctx context.Context, repo *store.Repo) (map[string]queueHeadRef, error) {
+	heads, err := e.store.ListQueueHeads(ctx, repo.FullName)
+	if err != nil {
+		return nil, err
+	}
+	refs := make(map[string]queueHeadRef, len(heads))
+	for _, head := range heads {
+		refs[head.QueueName] = queueHeadRef{pr: head.PRNumber}
+	}
+	return refs, nil
+}
+
 func (e *Engine) processQueues(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config) error {
 	names, err := e.store.ListQueueNames(ctx, repo.FullName)
 	if err != nil {
 		return err
 	}
+	return e.processQueueNames(ctx, repo, cp, cfg, names)
+}
+
+func (e *Engine) processQueueNames(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, names []string) error {
 	var firstErr error
 	for _, queueName := range names {
 		if err := e.processQueue(ctx, repo, cp, cfg, queueName); err != nil {
@@ -889,6 +1083,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			return err
 		}
 		if len(entries) == 0 {
+			e.clearQueueHeadPlan(repo.FullName, queueName)
 			return nil
 		}
 		entry := entries[0]
@@ -943,6 +1138,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 		if reqErr != nil {
 			log.Warn().Err(reqErr).Str("repo", repo.FullName).Str("branch", state.BaseBranch).Msg("read branch requirements failed")
 		}
+		e.recordQueueHeadPlan(repo.FullName, queueName, cfg, prNumber, state, requirements, reqErr == nil || isNotFound(reqErr))
 		if reason := branchRequirementBlockers(state, requirements); reason != "" {
 			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, reason, true); err != nil {
 				return err
@@ -1002,6 +1198,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 				continue
 			}
 			if len(waitingChecks) > 0 {
+				e.markQueueHeadWaitingChecks(repo.FullName, queueName, prNumber, state.HeadSHA)
 				e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Waiting for checks", fmt.Sprintf("Waiting for checks: %s.", strings.Join(waitingChecks, ", ")), "neutral")
 				return nil
 			}
@@ -1134,11 +1331,15 @@ type RescanTarget struct {
 	PR           int
 	NewCommit    bool
 	DiscoveredAt time.Time
+	CheckOnly    bool
+	CheckNames   []string
+	HeadSHA      string
 }
 
 type RescanCommitTarget struct {
 	SHA          string
 	DiscoveredAt time.Time
+	CheckNames   []string
 }
 
 type RescanOptions struct {
@@ -1207,6 +1408,9 @@ func (e *Engine) RescanWithOptions(ctx context.Context, repo *store.Repo, opts R
 				opts.Targets = appendRescanTarget(opts.Targets, RescanTarget{
 					PR:           number,
 					DiscoveredAt: at,
+					CheckOnly:    true,
+					CheckNames:   target.CheckNames,
+					HeadSHA:      target.SHA,
 				})
 			}
 		}
@@ -1222,7 +1426,17 @@ func (e *Engine) RescanWithOptions(ctx context.Context, repo *store.Repo, opts R
 		}
 	}
 	if !opts.FullRescan && len(opts.Targets) == 0 {
-		return e.finishRescanQueues(ctx, repo, cp, nil)
+		return e.finishRescanQueues(ctx, repo, cp, nil, nil)
+	}
+
+	var queueTrigger *queueTriggerState
+	if !opts.FullRescan && e.store != nil {
+		beforeHeads, err := e.snapshotQueueHeads(ctx, repo)
+		if err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Msg("snapshot queue heads failed")
+		} else {
+			queueTrigger = &queueTriggerState{beforeHeads: beforeHeads}
+		}
 	}
 
 	var firstErr error
@@ -1272,13 +1486,31 @@ func (e *Engine) RescanWithOptions(ctx context.Context, repo *store.Repo, opts R
 			}
 		}
 	}
-	return e.finishRescanQueues(ctx, repo, cp, firstErr)
+	if queueTrigger != nil {
+		afterHeads, err := e.snapshotQueueHeads(ctx, repo)
+		if err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Msg("snapshot queue heads failed")
+			queueTrigger = nil
+		} else {
+			queueTrigger.afterHeads = afterHeads
+			for _, target := range mergeRescanTargets(opts.Targets) {
+				queueTrigger.targets = append(queueTrigger.targets, queueEventTarget{
+					PR:         target.PR,
+					CheckOnly:  target.CheckOnly,
+					CheckNames: target.CheckNames,
+					HeadSHA:    target.HeadSHA,
+				})
+			}
+		}
+	}
+	return e.finishRescanQueues(ctx, repo, cp, firstErr, queueTrigger)
 }
 
 func appendRescanTarget(targets []RescanTarget, target RescanTarget) []RescanTarget {
 	if target.PR <= 0 {
 		return targets
 	}
+	target.CheckNames = mergeCheckNames(nil, target.CheckNames)
 	for i := range targets {
 		if targets[i].PR != target.PR {
 			continue
@@ -1287,6 +1519,18 @@ func appendRescanTarget(targets []RescanTarget, target RescanTarget) []RescanTar
 			targets[i].DiscoveredAt = target.DiscoveredAt
 		}
 		targets[i].NewCommit = targets[i].NewCommit || target.NewCommit
+		targets[i].CheckNames = mergeCheckNames(targets[i].CheckNames, target.CheckNames)
+		if targets[i].CheckOnly && target.CheckOnly {
+			if targets[i].HeadSHA == "" {
+				targets[i].HeadSHA = target.HeadSHA
+			} else if target.HeadSHA == "" || targets[i].HeadSHA != target.HeadSHA {
+				targets[i].HeadSHA = ""
+			}
+		} else {
+			targets[i].CheckOnly = false
+			targets[i].HeadSHA = ""
+			targets[i].CheckNames = nil
+		}
 		return targets
 	}
 	return append(targets, target)
@@ -1397,7 +1641,14 @@ func (e *Engine) readConfigAt(ctx context.Context, rest *github.Client, repo *st
 	return content, true, nil
 }
 
-func (e *Engine) finishRescanQueues(ctx context.Context, repo *store.Repo, cp *clientPair, firstErr error) error {
+func (e *Engine) finishRescanQueues(ctx context.Context, repo *store.Repo, cp *clientPair, firstErr error, trigger *queueTriggerState) error {
+	var affects map[string]*queueEventTarget
+	if trigger != nil {
+		affects = buildQueueDecisions(trigger)
+		if len(affects) == 0 {
+			return firstErr
+		}
+	}
 	// Run queues after the affected PRs have been evaluated, so every
 	// eligible PR is enqueued before the queue head is processed.
 	unlock, err := e.lockRepo(ctx, repo.FullName)
@@ -1418,7 +1669,17 @@ func (e *Engine) finishRescanQueues(ctx context.Context, repo *store.Repo, cp *c
 		}
 		return err
 	}
-	if err := e.processQueues(ctx, repo, cp, cfg); err != nil && firstErr == nil {
+	if trigger == nil {
+		if err := e.processQueues(ctx, repo, cp, cfg); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		return firstErr
+	}
+	names := e.queuesToProcess(cfg, repo.FullName, affects)
+	if len(names) == 0 {
+		return firstErr
+	}
+	if err := e.processQueueNames(ctx, repo, cp, cfg, names); err != nil && firstErr == nil {
 		firstErr = err
 	}
 	return firstErr

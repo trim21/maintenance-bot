@@ -25,11 +25,15 @@ type JobTarget struct {
 	PR           int
 	NewCommit    bool
 	DiscoveredAt int64
+	CheckOnly    bool
+	CheckNames   []string
+	HeadSHA      string
 }
 
 type CommitTarget struct {
 	SHA          string
 	DiscoveredAt int64
+	CheckNames   []string
 }
 
 type Job struct {
@@ -436,6 +440,9 @@ func (s *Server) handleJob(ctx context.Context, job Job) error {
 				PR:           target.PR,
 				NewCommit:    target.NewCommit,
 				DiscoveredAt: at,
+				CheckOnly:    target.CheckOnly,
+				CheckNames:   target.CheckNames,
+				HeadSHA:      target.HeadSHA,
 			})
 		}
 		for _, target := range job.CommitTargets {
@@ -446,6 +453,7 @@ func (s *Server) handleJob(ctx context.Context, job Job) error {
 			opts.CommitTargets = append(opts.CommitTargets, RescanCommitTarget{
 				SHA:          target.SHA,
 				DiscoveredAt: at,
+				CheckNames:   target.CheckNames,
 			})
 		}
 		err = s.engine.RescanWithOptions(ctx, &job.Repo, opts)
@@ -485,6 +493,7 @@ type webhookEnvelope struct {
 		Number int `json:"number"`
 	} `json:"pull_request"`
 	CheckRun *struct {
+		Name    string `json:"name"`
 		HeadSHA string `json:"head_sha"`
 		App     *struct {
 			ID   int64  `json:"id"`
@@ -513,6 +522,7 @@ type webhookEnvelope struct {
 	} `json:"comment"`
 	AuthorAssociation string `json:"author_association"`
 	SHA               string `json:"sha"`
+	Context           string `json:"context"`
 	RepositoriesAdded []struct {
 		FullName string `json:"full_name"`
 		Name     string `json:"name"`
@@ -647,11 +657,20 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
+		var checkNames []string
+		headSHA := ""
 		if env.CheckRun != nil {
+			if env.CheckRun.Name != "" {
+				checkNames = []string{env.CheckRun.Name}
+			}
+			headSHA = env.CheckRun.HeadSHA
 			for _, pr := range env.CheckRun.PullRequests {
 				job.Targets = appendJobTarget(job.Targets, JobTarget{
 					PR:           pr.Number,
 					DiscoveredAt: job.DiscoveredAt,
+					CheckOnly:    true,
+					CheckNames:   checkNames,
+					HeadSHA:      headSHA,
 				})
 			}
 		}
@@ -660,13 +679,17 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 				job.Targets = appendJobTarget(job.Targets, JobTarget{
 					PR:           pr.Number,
 					DiscoveredAt: job.DiscoveredAt,
+					CheckOnly:    true,
+					CheckNames:   checkNames,
+					HeadSHA:      headSHA,
 				})
 			}
 		}
-		if len(job.Targets) == 0 && env.CheckRun != nil && env.CheckRun.HeadSHA != "" {
+		if len(job.Targets) == 0 && headSHA != "" {
 			job.CommitTargets = []CommitTarget{{
-				SHA:          env.CheckRun.HeadSHA,
+				SHA:          headSHA,
 				DiscoveredAt: job.DiscoveredAt,
+				CheckNames:   checkNames,
 			}}
 		}
 		if len(job.Targets) == 0 && len(job.CommitTargets) == 0 {
@@ -678,9 +701,14 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
+		var checkNames []string
+		if env.Context != "" {
+			checkNames = []string{env.Context}
+		}
 		job.CommitTargets = []CommitTarget{{
 			SHA:          env.SHA,
 			DiscoveredAt: job.DiscoveredAt,
+			CheckNames:   checkNames,
 		}}
 	case "push":
 		if env.Ref != "refs/heads/"+defaultBranch {

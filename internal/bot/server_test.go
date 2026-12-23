@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -437,6 +438,72 @@ func TestLandingAndSetupPages(t *testing.T) {
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/setup?installation_id=%3Cscript%3Ealert(1)%3C/script%3E", nil))
 	if strings.Contains(rec.Body.String(), "<script>") {
 		t.Fatalf("setup page did not escape installation_id: %s", rec.Body.String())
+	}
+}
+
+func TestWebhookCheckMetadataAndMerge(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "bot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	s := &Server{cfg: Config{WebhookSecret: "secret"}, store: st, secret: []byte("secret")}
+	handler := s.Handler()
+	send := func(event, delivery, body string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, signedRequest(t, s.secret, event, delivery, body))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s", event, rec.Code, rec.Body.String())
+		}
+	}
+	decodeJob := func() Job {
+		t.Helper()
+		jobs, err := st.ListJobs(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(jobs) != 1 {
+			t.Fatalf("jobs = %+v", jobs)
+		}
+		var job Job
+		if err := json.Unmarshal([]byte(jobs[0].Payload), &job); err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	repoFields := `"installation":{"id":123},"repository":{"name":"demo","full_name":"trim21/demo","default_branch":"main","owner":{"login":"trim21"}}`
+
+	send("check_run", "check-1", `{"action":"completed",`+repoFields+`,"check_run":{"name":"lint","head_sha":"abc","pull_requests":[{"number":9}]}}`)
+	job := decodeJob()
+	if len(job.Targets) != 1 {
+		t.Fatalf("targets = %+v", job.Targets)
+	}
+	target := job.Targets[0]
+	if target.PR != 9 || !target.CheckOnly || target.HeadSHA != "abc" || len(target.CheckNames) != 1 || target.CheckNames[0] != "lint" {
+		t.Fatalf("check target = %+v", target)
+	}
+
+	send("status", "status-1", `{`+repoFields+`,"sha":"feedface","context":"ci/jenkins","state":"success"}`)
+	job = decodeJob()
+	if len(job.CommitTargets) != 1 || job.CommitTargets[0].SHA != "feedface" ||
+		len(job.CommitTargets[0].CheckNames) != 1 || job.CommitTargets[0].CheckNames[0] != "ci/jenkins" {
+		t.Fatalf("commit targets = %+v", job.CommitTargets)
+	}
+
+	send("check_run", "check-2", `{"action":"completed",`+repoFields+`,"check_run":{"name":"test","head_sha":"abc","pull_requests":[{"number":9}]}}`)
+	job = decodeJob()
+	target = job.Targets[0]
+	if !target.CheckOnly || target.HeadSHA != "abc" || strings.Join(target.CheckNames, ",") != "lint,test" {
+		t.Fatalf("merged check target = %+v", target)
+	}
+
+	send("pull_request", "pr-1", `{"action":"synchronize",`+repoFields+`,"number":9,"pull_request":{"number":9}}`)
+	job = decodeJob()
+	target = job.Targets[0]
+	if target.CheckOnly || target.HeadSHA != "" || len(target.CheckNames) != 0 {
+		t.Fatalf("mixed target = %+v", target)
 	}
 }
 

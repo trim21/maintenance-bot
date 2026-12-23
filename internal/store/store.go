@@ -664,6 +664,26 @@ func (s *Store) ListQueueEntries(ctx context.Context, repoName, queue string) ([
 	return entries, nil
 }
 
+func (s *Store) ListQueueHeads(ctx context.Context, repoName string) ([]QueueEntry, error) {
+	entities, err := s.client.QueueEntry.Query().
+		Where(queueentry.RepoEQ(repoName)).
+		Order(queueentry.ByQueueName(), queueentry.ByEnqueuedAt(), queueentry.ByPrNumber()).
+		All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list queue heads: %w", err)
+	}
+	heads := make([]QueueEntry, 0)
+	seen := make(map[string]struct{})
+	for _, e := range entities {
+		if _, ok := seen[e.QueueName]; ok {
+			continue
+		}
+		seen[e.QueueName] = struct{}{}
+		heads = append(heads, queueEntryFromEnt(e))
+	}
+	return heads, nil
+}
+
 func (s *Store) ListQueueNames(ctx context.Context, repoName string) ([]string, error) {
 	entities, err := s.client.QueueEntry.Query().
 		Where(queueentry.RepoEQ(repoName)).
