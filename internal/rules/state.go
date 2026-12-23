@@ -23,6 +23,7 @@ type PRState struct {
 	HeadSHA    string
 	BaseBranch string
 	HeadBranch string
+	HeadRepo   string
 	Author     string
 	Labels     map[string]bool
 	Draft      bool
