@@ -29,9 +29,7 @@ import (
 var ErrNotFound = errors.New("not found")
 
 const (
-	defaultDatabasePath  = "data/maintenance-bot.v2.db"
-	legacyDatabaseName   = "maintenance-bot.db"
-	migratedDatabaseName = "maintenance-bot.v2.db"
+	defaultDatabasePath = "data/maintenance-bot.v2.db"
 )
 
 type Store struct {
@@ -96,19 +94,6 @@ func openSQLite(dsn string) (*Store, error) {
 		params = append(params, "_fk=1", "_timezone=UTC", "_time_format=sqlite")
 		connDSN = "file::memory:?" + strings.Join(params, "&")
 	} else {
-		switch filepath.Base(path) {
-		case legacyDatabaseName:
-			target := filepath.Join(filepath.Dir(path), migratedDatabaseName)
-			if err := migrateLegacySQLiteIfNeeded(context.Background(), path, target); err != nil {
-				return nil, err
-			}
-			path = target
-		case migratedDatabaseName:
-			legacyPath := filepath.Join(filepath.Dir(path), legacyDatabaseName)
-			if err := migrateLegacySQLiteIfNeeded(context.Background(), legacyPath, path); err != nil {
-				return nil, err
-			}
-		}
 		if dir := filepath.Dir(path); dir != "." && dir != "" {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, fmt.Errorf("create database directory: %w", err)
@@ -123,15 +108,29 @@ func openSQLite(dsn string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.SQLite, db)))
-	if err := ensureNotLegacySQLite(context.Background(), db); err != nil {
-		_ = client.Close()
-		return nil, err
-	}
 	if err := client.Schema.Create(context.Background()); err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
 	return &Store{client: client, driver: "sqlite"}, nil
+}
+
+func ensureNotLegacyPostgres(ctx context.Context, db *sql.DB) error {
+	var hasTable bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'repos')`).Scan(&hasTable); err != nil {
+		return fmt.Errorf("inspect database schema: %w", err)
+	}
+	if !hasTable {
+		return nil
+	}
+	var hasID bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'repos' AND column_name = 'id')`).Scan(&hasID); err != nil {
+		return fmt.Errorf("inspect database schema: %w", err)
+	}
+	if !hasID {
+		return fmt.Errorf("legacy database schema detected; drop or recreate the PostgreSQL schema before upgrading")
+	}
+	return nil
 }
 
 func openPostgres(dsn string) (*Store, error) {
