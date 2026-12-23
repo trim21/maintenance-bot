@@ -3,6 +3,7 @@ package bot
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 func mergeRescanPayloads(existing, incoming string) (string, error) {
@@ -48,6 +49,7 @@ func appendJobTarget(targets []JobTarget, target JobTarget) []JobTarget {
 	if target.PR <= 0 {
 		return targets
 	}
+	target.CheckNames = mergeCheckNames(nil, target.CheckNames)
 	for i := range targets {
 		if targets[i].PR != target.PR {
 			continue
@@ -56,6 +58,18 @@ func appendJobTarget(targets []JobTarget, target JobTarget) []JobTarget {
 			targets[i].DiscoveredAt = target.DiscoveredAt
 		}
 		targets[i].NewCommit = targets[i].NewCommit || target.NewCommit
+		targets[i].CheckNames = mergeCheckNames(targets[i].CheckNames, target.CheckNames)
+		if targets[i].CheckOnly && target.CheckOnly {
+			if targets[i].HeadSHA == "" {
+				targets[i].HeadSHA = target.HeadSHA
+			} else if target.HeadSHA == "" || targets[i].HeadSHA != target.HeadSHA {
+				targets[i].HeadSHA = ""
+			}
+		} else {
+			targets[i].CheckOnly = false
+			targets[i].HeadSHA = ""
+			targets[i].CheckNames = nil
+		}
 		return targets
 	}
 	return append(targets, target)
@@ -65,6 +79,7 @@ func appendCommitTarget(targets []CommitTarget, target CommitTarget) []CommitTar
 	if target.SHA == "" {
 		return targets
 	}
+	target.CheckNames = mergeCheckNames(nil, target.CheckNames)
 	for i := range targets {
 		if targets[i].SHA != target.SHA {
 			continue
@@ -72,6 +87,7 @@ func appendCommitTarget(targets []CommitTarget, target CommitTarget) []CommitTar
 		if target.DiscoveredAt != 0 && (targets[i].DiscoveredAt == 0 || target.DiscoveredAt < targets[i].DiscoveredAt) {
 			targets[i].DiscoveredAt = target.DiscoveredAt
 		}
+		targets[i].CheckNames = mergeCheckNames(targets[i].CheckNames, target.CheckNames)
 		return targets
 	}
 	return append(targets, target)
@@ -110,4 +126,27 @@ func earliestDiscoveredAt(current, next int64) int64 {
 	default:
 		return current
 	}
+}
+
+func mergeCheckNames(current, next []string) []string {
+	set := make(map[string]struct{}, len(current)+len(next))
+	for _, name := range current {
+		if name != "" {
+			set[name] = struct{}{}
+		}
+	}
+	for _, name := range next {
+		if name != "" {
+			set[name] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
