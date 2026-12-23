@@ -61,13 +61,13 @@ func TestConditionEvaluation(t *testing.T) {
 		{name: "count gt false", conditions: "- approved-count > 1", want: false},
 		{name: "count lt", conditions: "- changes-requested-count < 1", want: true},
 		{name: "count lte", conditions: "- review-threads-unresolved <= 0", want: true},
-		{name: "approved-by membership", conditions: "- approved-by == alice", want: true},
-		{name: "approved-by membership false", conditions: "- approved-by == bob", want: false},
-		{name: "approved-by not member", conditions: "- approved-by != bob", want: true},
-		{name: "approved-by regex", conditions: `- approved-by =~ "ali.*"`, want: true},
-		{name: "approved-by glob", conditions: "- approved-by =* a*", want: true},
-		{name: "changes-requested-by empty neq", conditions: "- changes-requested-by != alice", want: true},
-		{name: "changes-requested-by empty eq", conditions: "- changes-requested-by == alice", want: false},
+		{name: "approved-by membership", conditions: `- 'contains(approved-by, "alice")'`, want: true},
+		{name: "approved-by membership false", conditions: `- 'contains(approved-by, "bob")'`, want: false},
+		{name: "approved-by not member", conditions: `- 'not(contains(approved-by, "bob"))'`, want: true},
+		{name: "approved-by regex", conditions: `- 'matches(approved-by, "ali.*")'`, want: true},
+		{name: "approved-by glob", conditions: `- 'glob(approved-by, "a*")'`, want: true},
+		{name: "changes-requested-by empty not contains", conditions: `- 'not(contains(changes-requested-by, "alice"))'`, want: true},
+		{name: "changes-requested-by empty contains", conditions: `- 'contains(changes-requested-by, "alice")'`, want: false},
 		{name: "created at older than 24h", conditions: "- created-at < 24h ago", want: true},
 		{name: "created at older than 24h gt false", conditions: "- created-at > 24h ago", want: false},
 		{name: "created at duration colon", conditions: "- created-at > 48:00 ago", want: true},
@@ -86,18 +86,21 @@ func TestConditionEvaluation(t *testing.T) {
 		{name: "regex substring", conditions: `- title =~ "(?i).*\\[wip\\].*"`, want: true},
 		{name: "regex negated", conditions: `- 'not(title =~ "(?i).*\\[wip\\].*")'`, want: false},
 		{name: "title regex negated true", conditions: `- 'not(title =~ foo)'`, want: true},
-		{name: "functional and", conditions: `- 'and(["base == master", "label == ci:auto-merge"])'`, want: true},
-		{name: "functional or", conditions: `- 'or(["base == main", "label == ci:auto-merge"])'`, want: true},
+		{name: "functional and", conditions: `- 'and(["base == master", "contains(labels, ci:auto-merge)"])'`, want: true},
+		{name: "functional or", conditions: `- 'or(["base == main", "contains(labels, ci:auto-merge)"])'`, want: true},
 		{name: "functional not", conditions: `- 'not(conflict)'`, want: true},
 		{name: "functional not quoted leaf", conditions: `- 'not("draft")'`, want: true},
-		{name: "functional nested not and", conditions: `- 'not(and(["base == master", "label == ci:auto-merge"]))'`, want: false},
+		{name: "functional nested not and", conditions: `- 'not(and(["base == master", "contains(labels, ci:auto-merge)"]))'`, want: false},
 		{name: "functional nested or with not", conditions: `- 'or([not(conflict), "base == main"])'`, want: true},
-		{name: "functional unquoted args", conditions: `- 'and(base == master, label == ci:auto-merge)'`, want: true},
-		{name: "functional quoted comma", conditions: `- 'or(["title == foo,bar", "label == ci:auto-merge"])'`, want: true},
-		{name: "label eq", conditions: "- label == ci:auto-merge", want: true},
-		{name: "label neq", conditions: "- label != ci:manual-merge", want: true},
-		{name: "label glob", conditions: "- label =* ci:*", want: true},
-		{name: "label regex", conditions: `- label =~ "ci:.*"`, want: true},
+		{name: "functional unquoted args", conditions: `- 'and(base == master, contains(labels, "ci:auto-merge"))'`, want: true},
+		{name: "functional quoted comma", conditions: `- 'or(["title == foo,bar", "contains(labels, ci:auto-merge)"])'`, want: true},
+		{name: "labels contains", conditions: `- 'contains(labels, "ci:auto-merge")'`, want: true},
+		{name: "labels contains unquoted", conditions: `- 'contains(labels, ci:auto-merge)'`, want: true},
+		{name: "labels contains false", conditions: `- 'contains(labels, missing)'`, want: false},
+		{name: "labels not contains", conditions: `- 'not(contains(labels, "ci:manual-merge"))'`, want: true},
+		{name: "labels glob", conditions: `- 'glob(labels, "ci:*")'`, want: true},
+		{name: "labels regex", conditions: `- 'matches(labels, "ci:.*")'`, want: true},
+		{name: "labels quoted comma", conditions: `- 'contains(labels, "ci:auto-merge, extra")'`, want: false},
 		{name: "check success", conditions: "- check[lint] == success", want: true},
 		{name: "check success false", conditions: "- check[test] == success", want: false},
 		{name: "check failure", conditions: "- check[test] == failure", want: true},
@@ -120,14 +123,14 @@ func TestConditionEvaluation(t *testing.T) {
 			name: "or condition",
 			conditions: `- or:
     - approved-count >= 2
-    - label == ci:auto-merge`,
+    - 'contains(labels, "ci:auto-merge")'`,
 			want: true,
 		},
 		{
 			name: "or false",
 			conditions: `- or:
     - approved-count >= 2
-    - label == missing`,
+    - 'contains(labels, missing)'`,
 			want: false,
 		},
 		{
@@ -150,7 +153,7 @@ func TestConditionEvaluation(t *testing.T) {
 		{
 			name: "implicit and",
 			conditions: `- base == master
-- label == ci:auto-merge`,
+- 'contains(labels, "ci:auto-merge")'`,
 			want: true,
 		},
 		{
@@ -236,6 +239,15 @@ func TestConditionParseErrors(t *testing.T) {
 		"- approved-count >= abc",
 		"- '#approved-reviews-by >= 1'",
 		"- approved-by >= 1",
+		"- label == ci:auto-merge",
+		"- approved-by == alice",
+		"- changes-requested-by != bob",
+		"- 'contains(label, \"ci:auto-merge\")'",
+		"- contains(labels)",
+		"- 'contains(labels, \"a\", \"b\")'",
+		"- 'contains(labels, \"\")'",
+		"- 'contains(labels, \"x\") trailing'",
+		"- 'matches(labels, \"[\")'",
 		"- unknown == 1",
 		"- base =~ [",
 		"- ''",
@@ -274,7 +286,7 @@ func TestParseConditionRawEdgeCases(t *testing.T) {
 	}
 	// A map with multiple keys is treated as an implicit and.
 	cond, err := ParseConditionList([]any{map[string]any{
-		"or":  []any{"base == master", "label == ci:auto-merge"},
+		"or":  []any{"base == master", `contains(labels, "ci:auto-merge")`},
 		"not": "base == main",
 	}})
 	if err != nil {
@@ -374,5 +386,14 @@ func TestConditionStringFormatting(t *testing.T) {
 	lockfileWant := `not(and(["head =* renovate/lockfile-maintenance-*", "created-at > 24h ago"]))`
 	if got := lockfile.String(); got != lockfileWant {
 		t.Fatalf("lockfile String() = %q, want %q", got, lockfileWant)
+	}
+	membership := mustParseConditions(t, `- 'or([contains(labels, "ci:auto-merge"), matches(approved-by, "ali.*"), glob(changes-requested-by, "bo*")])'`)
+	membershipWant := `or([contains(labels, "ci:auto-merge"), matches(approved-by, "ali.*"), glob(changes-requested-by, "bo*")])`
+	if got := membership.String(); got != membershipWant {
+		t.Fatalf("membership String() = %q, want %q", got, membershipWant)
+	}
+	membershipRoundTrip := mustParseConditions(t, "- '"+membership.String()+"'")
+	if got := membershipRoundTrip.String(); got != membershipWant {
+		t.Fatalf("membership round-trip String() = %q, want %q", got, membershipWant)
 	}
 }

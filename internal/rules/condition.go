@@ -73,7 +73,7 @@ func renderConditionList(cs []Condition) string {
 
 func renderConditionArgument(c Condition) string {
 	switch c.(type) {
-	case *AndCondition, *OrCondition, *NotCondition:
+	case *AndCondition, *OrCondition, *NotCondition, *membershipCondition:
 		return c.String()
 	default:
 		return strconv.Quote(c.String())
@@ -107,10 +107,9 @@ type comparisonCondition struct {
 	op    string
 	value string
 
-	intValue  int64
-	duration  time.Duration
-	regex     *regexp.Regexp
-	labelName string
+	intValue int64
+	duration time.Duration
+	regex    *regexp.Regexp
 }
 
 func (c *comparisonCondition) Evaluate(st *PRState) bool {
@@ -123,38 +122,12 @@ func (c *comparisonCondition) Evaluate(st *PRState) bool {
 		return compareInt(int64(len(st.ChangesRequestedBy)), c.op, c.intValue)
 	case "review-threads-unresolved":
 		return compareInt(int64(st.UnresolvedThreads), c.op, c.intValue)
-	case "approved-by":
-		return matchList(st.ApprovedBy, c.op, c.value, c.regex)
-	case "changes-requested-by":
-		return matchList(st.ChangesRequestedBy, c.op, c.value, c.regex)
 	case "created-at":
 		now := st.Now
 		if now.IsZero() {
 			now = time.Now()
 		}
 		return compareTime(st.CreatedAt, c.op, now.Add(-c.duration))
-	case "label":
-		has := st.Labels[c.labelName]
-		switch c.op {
-		case "==":
-			return has
-		case "!=":
-			return !has
-		case "=~", "=*":
-			if c.regex == nil {
-				return false
-			}
-			if c.regex.MatchString(c.labelName) && has {
-				return true
-			}
-			for name := range st.Labels {
-				if c.regex.MatchString(name) {
-					return true
-				}
-			}
-			return false
-		}
-		return false
 	case "base":
 		return compareString(st.BaseBranch, c.op, c.value, c.regex)
 	case "head":
@@ -203,33 +176,6 @@ func compareTime(t time.Time, op string, threshold time.Time) bool {
 	return false
 }
 
-func matchList(values []string, op, want string, re *regexp.Regexp) bool {
-	switch op {
-	case "==":
-		for _, v := range values {
-			if v == want {
-				return true
-			}
-		}
-		return false
-	case "!=":
-		for _, v := range values {
-			if v == want {
-				return false
-			}
-		}
-		return true
-	case "=~", "=*":
-		for _, v := range values {
-			if re != nil && re.MatchString(v) {
-				return true
-			}
-		}
-		return false
-	}
-	return false
-}
-
 func compareString(actual, op, want string, re *regexp.Regexp) bool {
 	switch op {
 	case "==":
@@ -266,6 +212,67 @@ func formatCheckName(name string) string {
 
 func (c *checkCondition) String() string {
 	return "check[" + formatCheckName(c.name) + "] == " + string(c.state)
+}
+
+func isListField(field string) bool {
+	switch field {
+	case "labels", "approved-by", "changes-requested-by":
+		return true
+	}
+	return false
+}
+
+type membershipCondition struct {
+	field string
+	op    string
+	value string
+
+	regex *regexp.Regexp
+}
+
+func (c *membershipCondition) values(st *PRState) []string {
+	switch c.field {
+	case "labels":
+		names := make([]string, 0, len(st.Labels))
+		for name, present := range st.Labels {
+			if present {
+				names = append(names, name)
+			}
+		}
+		return names
+	case "approved-by":
+		return st.ApprovedBy
+	case "changes-requested-by":
+		return st.ChangesRequestedBy
+	}
+	return nil
+}
+
+func (c *membershipCondition) Evaluate(st *PRState) bool {
+	for _, value := range c.values(st) {
+		switch c.op {
+		case "==":
+			if value == c.value {
+				return true
+			}
+		case "=~", "=*":
+			if c.regex != nil && c.regex.MatchString(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *membershipCondition) String() string {
+	name := "contains"
+	switch c.op {
+	case "=~":
+		name = "matches"
+	case "=*":
+		name = "glob"
+	}
+	return fmt.Sprintf("%s(%s, %s)", name, c.field, strconv.Quote(c.value))
 }
 
 // ParseConditionList parses a YAML list of conditions as an implicit AND.
@@ -356,6 +363,7 @@ func parseComposite(key string, val any, depth int) (Condition, error) {
 
 var (
 	functionalConditionRegexp = regexp.MustCompile(`^(and|or|not)\s*\(`)
+	membershipConditionRegexp = regexp.MustCompile(`^(contains|matches|glob)\s*\(`)
 	leafConditionRegexp       = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9-]*)\s*(==|!=|>=|<=|=~|=\*|>|<)\s*(.+)$`)
 	checkConditionRegexp      = regexp.MustCompile("^check\\[((?:\"(?:[^\"\\\\]|\\\\.)*\")|(?:'(?:[^'\\\\]|\\\\.)*')|(?:\\x60[^\\x60]*\\x60)|(?:[^\\]]+))\\]\\s*(==|!=)\\s*(.+)$")
 )
@@ -389,6 +397,9 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 	}
 	if m := functionalConditionRegexp.FindStringSubmatch(s); m != nil {
 		return parseFunctionalCondition(m[1], s, depth, raw)
+	}
+	if m := membershipConditionRegexp.FindStringSubmatch(s); m != nil {
+		return parseMembershipCondition(m[1], s, raw)
 	}
 	// Logical shorthand: "not conflict".
 	if strings.HasPrefix(s, "not ") {
@@ -447,20 +458,6 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 			return nil, fmt.Errorf("condition %q: invalid integer %q", raw, value)
 		}
 		cond = &comparisonCondition{field: field, op: op, value: value, intValue: n}
-	case "approved-by", "changes-requested-by":
-		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
-			return nil, fmt.Errorf("condition %q: invalid list operator %q", raw, op)
-		}
-		c := &comparisonCondition{field: field, op: op, value: value}
-		if op == "=~" || op == "=*" {
-			var re *regexp.Regexp
-			re, err = compilePattern(op, value)
-			if err != nil {
-				return nil, fmt.Errorf("condition %q: %w", raw, err)
-			}
-			c.regex = re
-		}
-		cond = c
 	case "created-at":
 		if !strings.HasSuffix(value, " ago") {
 			return nil, fmt.Errorf("condition %q: created-at only supports '<duration> ago'", raw)
@@ -474,20 +471,6 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 			return nil, fmt.Errorf("condition %q: invalid date operator %q", raw, op)
 		}
 		cond = &comparisonCondition{field: field, op: op, value: value, duration: dur}
-	case "label":
-		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
-			return nil, fmt.Errorf("condition %q: invalid label operator %q", raw, op)
-		}
-		c := &comparisonCondition{field: field, op: op, value: value, labelName: value}
-		if op == "=~" || op == "=*" {
-			var re *regexp.Regexp
-			re, err = compilePattern(op, value)
-			if err != nil {
-				return nil, fmt.Errorf("condition %q: %w", raw, err)
-			}
-			c.regex = re
-		}
-		cond = c
 	case "base", "head", "author", "title":
 		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
 			return nil, fmt.Errorf("condition %q: invalid string operator %q", raw, op)
@@ -506,6 +489,45 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 		return nil, fmt.Errorf("condition %q: unknown field %q", raw, field)
 	}
 	return cond, nil
+}
+
+func parseMembershipCondition(name, s, raw string) (Condition, error) {
+	open := strings.IndexByte(s, '(')
+	close, err := findMatchingParen(s, open)
+	if err != nil {
+		return nil, fmt.Errorf("condition %q: %w", raw, err)
+	}
+	if strings.TrimSpace(s[close+1:]) != "" {
+		return nil, fmt.Errorf("condition %q: unexpected trailing input after %s(...)", raw, name)
+	}
+	parts := splitTopLevel(strings.TrimSpace(s[open+1:close]), ',')
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("condition %q: %s() requires exactly 2 arguments", raw, name)
+	}
+	field := strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(parts[0])))
+	if !isListField(field) {
+		return nil, fmt.Errorf("condition %q: unknown list field %q", raw, field)
+	}
+	value := stripOptionalQuotes(strings.TrimSpace(parts[1]))
+	if value == "" {
+		return nil, fmt.Errorf("condition %q: empty value", raw)
+	}
+	c := &membershipCondition{field: field, value: value}
+	switch name {
+	case "contains":
+		c.op = "=="
+	case "matches":
+		c.op = "=~"
+	case "glob":
+		c.op = "=*"
+	}
+	if c.op != "==" {
+		c.regex, err = compilePattern(c.op, value)
+		if err != nil {
+			return nil, fmt.Errorf("condition %q: %w", raw, err)
+		}
+	}
+	return c, nil
 }
 
 func parseFunctionalCondition(name, s string, depth int, raw string) (Condition, error) {
