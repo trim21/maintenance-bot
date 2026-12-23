@@ -160,7 +160,7 @@ func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *stor
 		} else if ok {
 			cfg, err = rules.ParseConfig([]byte(content))
 			if err != nil {
-				err = fmt.Errorf("parse cached config %s/%s@%s %s: %w", repo.Owner, repo.Name, sha, e.configPath, err)
+				err = fmt.Errorf("%w: parse cached config %s/%s@%s %s: %w", ErrInvalidConfig, repo.Owner, repo.Name, sha, e.configPath, err)
 			}
 		}
 	}
@@ -179,7 +179,7 @@ func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *stor
 		} else {
 			cfg, err = rules.ParseConfig([]byte(content))
 			if err != nil {
-				err = fmt.Errorf("parse config %s/%s %s: %w", repo.Owner, repo.Name, e.configPath, err)
+				err = fmt.Errorf("%w: parse config %s/%s %s: %w", ErrInvalidConfig, repo.Owner, repo.Name, e.configPath, err)
 			} else if sha != "" && e.store != nil {
 				if putErr := e.store.PutConfigCache(ctx, repo.FullName, sha, e.configPath, content); putErr != nil {
 					log.Warn().Err(putErr).Str("repo", repo.FullName).Str("sha", sha).Msg("save config cache failed")
@@ -294,6 +294,10 @@ func (e *Engine) RequeuePR(ctx context.Context, repo *store.Repo, number int) er
 	if errors.Is(err, ErrConfigNotFound) {
 		return nil
 	}
+	if errors.Is(err, ErrInvalidConfig) {
+		e.reportInvalidConfig(ctx, cp.rest, repo, number, err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -351,6 +355,10 @@ func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) er
 	if errors.Is(err, ErrConfigNotFound) {
 		return nil
 	}
+	if errors.Is(err, ErrInvalidConfig) {
+		e.reportInvalidConfig(ctx, cp.rest, repo, number, err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -366,6 +374,42 @@ func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) er
 		e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Not queued", "This pull request is not in a merge queue.", "neutral")
 	}
 	return nil
+}
+
+func (e *Engine) reportInvalidConfig(ctx context.Context, rest *github.Client, repo *store.Repo, number int, configErr error) {
+	pr, _, err := rest.PullRequests.Get(ctx, repo.Owner, repo.Name, number)
+	if err != nil {
+		if !isNotFound(err) {
+			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("get pull request for invalid config check failed")
+		}
+		return
+	}
+	headSHA := pr.GetHead().GetSHA()
+	if headSHA == "" {
+		return
+	}
+	if err := upsertCheckRun(ctx, rest, e.store, repo.FullName, repo.Owner, repo.Name, headSHA, checkRunConfiguration,
+		"Invalid configuration on default branch",
+		fmt.Sprintf("`%s` on the default branch is not a valid maintenance-bot configuration:\n\n```\n%s\n```", e.configPath, configErr.Error()),
+		"failure"); err != nil {
+		log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("create invalid config check run failed")
+	}
+	if e.store == nil {
+		return
+	}
+	entries, err := e.store.ListPRQueueEntries(ctx, repo.FullName, number)
+	if err != nil {
+		log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("list PR queue entries failed")
+		return
+	}
+	if len(entries) == 0 {
+		return
+	}
+	if err := e.store.RemovePR(ctx, repo.FullName, number); err != nil {
+		log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("remove PR from queues failed")
+		return
+	}
+	e.updateQueueCheck(ctx, rest, repo, headSHA, "Removed from queue", "Configuration check failed.", "neutral")
 }
 
 func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, newCommit bool, runQueues bool, enqueuedAt time.Time) error {
@@ -401,6 +445,10 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 		return nil
 	}
 	if err != nil {
+		if errors.Is(err, ErrInvalidConfig) {
+			e.reportInvalidConfig(ctx, cp.rest, repo, number, err)
+			return nil
+		}
 		return err
 	}
 
@@ -978,6 +1026,9 @@ func (e *Engine) RescanAt(ctx context.Context, repo *store.Repo, focusPR, newCom
 		return firstErr
 	}
 	if err != nil {
+		if errors.Is(err, ErrInvalidConfig) {
+			return firstErr
+		}
 		if firstErr != nil {
 			return firstErr
 		}

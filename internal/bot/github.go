@@ -15,7 +15,10 @@ import (
 	"github.com/trim21/maintenance-bot/internal/rules"
 )
 
-var ErrConfigNotFound = errors.New("maintenance-bot config not found")
+var (
+	ErrConfigNotFound = errors.New("maintenance-bot config not found")
+	ErrInvalidConfig  = errors.New("invalid maintenance-bot config")
+)
 
 func isNotFound(err error) bool {
 	var ghErr *github.ErrorResponse
@@ -60,11 +63,11 @@ func fetchConfigContent(ctx context.Context, rest *github.Client, owner, repo, r
 		return "", ErrConfigNotFound
 	}
 	if file.GetSize() > rules.MaxConfigBytes {
-		return "", fmt.Errorf("config too large: %d bytes", file.GetSize())
+		return "", fmt.Errorf("%w: config too large: %d bytes", ErrInvalidConfig, file.GetSize())
 	}
 	content, err := file.GetContent()
 	if err != nil {
-		return "", fmt.Errorf("decode config %s/%s %s: %w", owner, repo, path, err)
+		return "", fmt.Errorf("%w: decode config %s/%s %s: %w", ErrInvalidConfig, owner, repo, path, err)
 	}
 	return content, nil
 }
