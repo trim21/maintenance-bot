@@ -57,10 +57,13 @@ type Repo struct {
 }
 
 type QueueEntry struct {
-	Repo       string
-	QueueName  string
-	PRNumber   int
-	EnqueuedAt time.Time
+	Repo         string
+	QueueName    string
+	PRNumber     int
+	HeadSHA      string
+	RollbackSHA  string
+	MergeHeadSHA string
+	EnqueuedAt   time.Time
 }
 
 type QueueBlock struct {
@@ -218,10 +221,13 @@ func reposFromEnt(entities []*ent.Repo) []Repo {
 
 func queueEntryFromEnt(e *ent.QueueEntry) QueueEntry {
 	return QueueEntry{
-		Repo:       e.Repo,
-		QueueName:  e.QueueName,
-		PRNumber:   e.PrNumber,
-		EnqueuedAt: e.EnqueuedAt,
+		Repo:         e.Repo,
+		QueueName:    e.QueueName,
+		PRNumber:     e.PrNumber,
+		HeadSHA:      e.HeadSha,
+		RollbackSHA:  e.RollbackSha,
+		MergeHeadSHA: e.MergeHeadSha,
+		EnqueuedAt:   e.EnqueuedAt,
 	}
 }
 
@@ -489,14 +495,18 @@ func (s *Store) ReleaseRepoLock(ctx context.Context, repoName, owner string) err
 	return nil
 }
 
-func (s *Store) Enqueue(ctx context.Context, repoName, queue string, pr int, at time.Time) (bool, error) {
+func (s *Store) Enqueue(ctx context.Context, repoName, queue string, pr int, at time.Time, headSHA ...string) (bool, error) {
 	if at.IsZero() {
 		at = time.Now()
 	}
+	head := ""
+	if len(headSHA) > 0 {
+		head = headSHA[0]
+	}
 	res, err := s.client.ExecContext(ctx, s.rebind(
-		`INSERT INTO queue_entries (repo, queue_name, pr_number, enqueued_at) VALUES (?, ?, ?, ?)
+		`INSERT INTO queue_entries (repo, queue_name, pr_number, head_sha, enqueued_at) VALUES (?, ?, ?, ?, ?)
 		 ON CONFLICT (repo, queue_name, pr_number) DO NOTHING`,
-	), repoName, queue, pr, at)
+	), repoName, queue, pr, head, at)
 	if err != nil {
 		return false, fmt.Errorf("enqueue: %w", err)
 	}
@@ -505,6 +515,17 @@ func (s *Store) Enqueue(ctx context.Context, repoName, queue string, pr int, at 
 		return false, err
 	}
 	return n > 0, nil
+}
+
+func (s *Store) SetQueueEntryRollback(ctx context.Context, repoName, queue string, pr int, rollbackSHA, mergeHeadSHA string) error {
+	if _, err := s.client.QueueEntry.Update().
+		Where(queueentry.RepoEQ(repoName), queueentry.QueueNameEQ(queue), queueentry.PrNumberEQ(pr)).
+		SetRollbackSha(rollbackSHA).
+		SetMergeHeadSha(mergeHeadSHA).
+		Save(ctx); err != nil {
+		return fmt.Errorf("update queue entry rollback: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) Dequeue(ctx context.Context, repoName, queue string, pr int) error {

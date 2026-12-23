@@ -17,6 +17,12 @@ const (
 	FieldQueueName = "queue_name"
 	// FieldPrNumber holds the string denoting the pr_number field in the database.
 	FieldPrNumber = "pr_number"
+	// FieldHeadSha holds the string denoting the head_sha field in the database.
+	FieldHeadSha = "head_sha"
+	// FieldRollbackSha holds the string denoting the rollback_sha field in the database.
+	FieldRollbackSha = "rollback_sha"
+	// FieldMergeHeadSha holds the string denoting the merge_head_sha field in the database.
+	FieldMergeHeadSha = "merge_head_sha"
 	// FieldEnqueuedAt holds the string denoting the enqueued_at field in the database.
 	FieldEnqueuedAt = "enqueued_at"
 	// Table holds the table name of the queueentry in the database.
@@ -29,6 +35,9 @@ var Columns = []string{
 	FieldRepo,
 	FieldQueueName,
 	FieldPrNumber,
+	FieldHeadSha,
+	FieldRollbackSha,
+	FieldMergeHeadSha,
 	FieldEnqueuedAt,
 }
 
@@ -41,6 +50,15 @@ func ValidColumn(column string) bool {
 	}
 	return false
 }
+
+var (
+	// DefaultHeadSha holds the default value on creation for the "head_sha" field.
+	DefaultHeadSha string
+	// DefaultRollbackSha holds the default value on creation for the "rollback_sha" field.
+	DefaultRollbackSha string
+	// DefaultMergeHeadSha holds the default value on creation for the "merge_head_sha" field.
+	DefaultMergeHeadSha string
+)
 
 // OrderOption defines the ordering options for the QueueEntry queries.
 type OrderOption func(*sql.Selector)
@@ -63,6 +81,21 @@ func ByQueueName(opts ...sql.OrderTermOption) OrderOption {
 // ByPrNumber orders the results by the pr_number field.
 func ByPrNumber(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPrNumber, opts...).ToFunc()
+}
+
+// ByHeadSha orders the results by the head_sha field.
+func ByHeadSha(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldHeadSha, opts...).ToFunc()
+}
+
+// ByRollbackSha orders the results by the rollback_sha field.
+func ByRollbackSha(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRollbackSha, opts...).ToFunc()
+}
+
+// ByMergeHeadSha orders the results by the merge_head_sha field.
+func ByMergeHeadSha(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldMergeHeadSha, opts...).ToFunc()
 }
 
 // ByEnqueuedAt orders the results by the enqueued_at field.

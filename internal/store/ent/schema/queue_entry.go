@@ -17,6 +17,9 @@ func (QueueEntry) Fields() []ent.Field {
 		field.String("repo"),
 		field.String("queue_name"),
 		field.Int("pr_number"),
+		field.String("head_sha").Default(""),
+		field.String("rollback_sha").Default(""),
+		field.String("merge_head_sha").Default(""),
 		field.Time("enqueued_at"),
 	}
 }

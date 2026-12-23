@@ -23,6 +23,12 @@ type QueueEntry struct {
 	QueueName string `json:"queue_name,omitempty"`
 	// PrNumber holds the value of the "pr_number" field.
 	PrNumber int `json:"pr_number,omitempty"`
+	// HeadSha holds the value of the "head_sha" field.
+	HeadSha string `json:"head_sha,omitempty"`
+	// RollbackSha holds the value of the "rollback_sha" field.
+	RollbackSha string `json:"rollback_sha,omitempty"`
+	// MergeHeadSha holds the value of the "merge_head_sha" field.
+	MergeHeadSha string `json:"merge_head_sha,omitempty"`
 	// EnqueuedAt holds the value of the "enqueued_at" field.
 	EnqueuedAt   time.Time `json:"enqueued_at,omitempty"`
 	selectValues sql.SelectValues
@@ -35,7 +41,7 @@ func (*QueueEntry) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case queueentry.FieldID, queueentry.FieldPrNumber:
 			values[i] = new(sql.NullInt64)
-		case queueentry.FieldRepo, queueentry.FieldQueueName:
+		case queueentry.FieldRepo, queueentry.FieldQueueName, queueentry.FieldHeadSha, queueentry.FieldRollbackSha, queueentry.FieldMergeHeadSha:
 			values[i] = new(sql.NullString)
 		case queueentry.FieldEnqueuedAt:
 			values[i] = new(sql.NullTime)
@@ -77,6 +83,24 @@ func (_m *QueueEntry) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field pr_number", values[i])
 			} else if value.Valid {
 				_m.PrNumber = int(value.Int64)
+			}
+		case queueentry.FieldHeadSha:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field head_sha", values[i])
+			} else if value.Valid {
+				_m.HeadSha = value.String
+			}
+		case queueentry.FieldRollbackSha:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field rollback_sha", values[i])
+			} else if value.Valid {
+				_m.RollbackSha = value.String
+			}
+		case queueentry.FieldMergeHeadSha:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field merge_head_sha", values[i])
+			} else if value.Valid {
+				_m.MergeHeadSha = value.String
 			}
 		case queueentry.FieldEnqueuedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -128,6 +152,15 @@ func (_m *QueueEntry) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("pr_number=")
 	builder.WriteString(fmt.Sprintf("%v", _m.PrNumber))
+	builder.WriteString(", ")
+	builder.WriteString("head_sha=")
+	builder.WriteString(_m.HeadSha)
+	builder.WriteString(", ")
+	builder.WriteString("rollback_sha=")
+	builder.WriteString(_m.RollbackSha)
+	builder.WriteString(", ")
+	builder.WriteString("merge_head_sha=")
+	builder.WriteString(_m.MergeHeadSha)
 	builder.WriteString(", ")
 	builder.WriteString("enqueued_at=")
 	builder.WriteString(_m.EnqueuedAt.Format(time.ANSIC))

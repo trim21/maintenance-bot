@@ -254,7 +254,7 @@ pull_request_rules:
 队列行为：
 
 - 队列里可以同时有多个 PR，但同一队列同一时间只处理队头 PR；
-- 规则匹配后 PR 入队，并加上 `queued_label`、移除 `dequeued_label`；
+- 规则匹配后 PR 入队，记录入队时的 head commit，并加上 `queued_label`、移除 `dequeued_label`；
 - 队头处理流程：
   1. 若 PR 已关闭、是 draft、配置校验失败、或分支 ruleset 要求更多审批，出队/阻止合并；
   2. 若 PR 与 base 冲突，出队；
@@ -262,6 +262,7 @@ pull_request_rules:
   4. 规则条件重新满足、PR mergeable 且满足仓库/ruleset 合并方式时，按规则配置或仓库与 ruleset 共同允许的 `merge_method` 合并，继续处理下一个 PR；
   5. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等（不会自动超时；可以用 `@maintenance-bot dequeue` 手动移出卡住的队头）；如果 check 失败或条件确定不满足，出队并处理下一个；
   6. merge API 失败时会出队并在 `Merge Queue` check 中显示具体错误，避免队头永久阻塞；
+- 如果 Bot 用 update-branch 给 PR head 产生了 merge commit，随后 PR 在队列中失败或出队，Bot 会把 PR 分支 revert（force update ref）回该次更新前的 head commit，恢复到入队前的代码/审批状态；如果期间用户又推送了新 commit，则不会强行覆盖用户提交。回滚使用 GitHub Git refs API，需要 Contents write 权限，并且 PR 分支不能禁止 force push；fork PR 分支无法由 base 仓库 App 更新，不会回滚；
 - 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`；
 - 出队时会把当前 head SHA 和原因记录到数据库，空闲扫描不会在同一个 head SHA 上反复自动入队/失败；新的 commit、针对该 PR 的事件或 `@maintenance-bot requeue` 会清除记录并重试。
 

@@ -2494,18 +2494,21 @@ func (m *QueueBlockMutation) ResetEdge(name string) error {
 // QueueEntryMutation represents an operation that mutates the QueueEntry nodes in the graph.
 type QueueEntryMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *int
-	repo          *string
-	queue_name    *string
-	pr_number     *int
-	addpr_number  *int
-	enqueued_at   *time.Time
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*QueueEntry, error)
-	predicates    []predicate.QueueEntry
+	op             Op
+	typ            string
+	id             *int
+	repo           *string
+	queue_name     *string
+	pr_number      *int
+	addpr_number   *int
+	head_sha       *string
+	rollback_sha   *string
+	merge_head_sha *string
+	enqueued_at    *time.Time
+	clearedFields  map[string]struct{}
+	done           bool
+	oldValue       func(context.Context) (*QueueEntry, error)
+	predicates     []predicate.QueueEntry
 }
 
 var _ ent.Mutation = (*QueueEntryMutation)(nil)
@@ -2734,6 +2737,114 @@ func (m *QueueEntryMutation) ResetPrNumber() {
 	m.addpr_number = nil
 }
 
+// SetHeadSha sets the "head_sha" field.
+func (m *QueueEntryMutation) SetHeadSha(s string) {
+	m.head_sha = &s
+}
+
+// HeadSha returns the value of the "head_sha" field in the mutation.
+func (m *QueueEntryMutation) HeadSha() (r string, exists bool) {
+	v := m.head_sha
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHeadSha returns the old "head_sha" field's value of the QueueEntry entity.
+// If the QueueEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QueueEntryMutation) OldHeadSha(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHeadSha is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHeadSha requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHeadSha: %w", err)
+	}
+	return oldValue.HeadSha, nil
+}
+
+// ResetHeadSha resets all changes to the "head_sha" field.
+func (m *QueueEntryMutation) ResetHeadSha() {
+	m.head_sha = nil
+}
+
+// SetRollbackSha sets the "rollback_sha" field.
+func (m *QueueEntryMutation) SetRollbackSha(s string) {
+	m.rollback_sha = &s
+}
+
+// RollbackSha returns the value of the "rollback_sha" field in the mutation.
+func (m *QueueEntryMutation) RollbackSha() (r string, exists bool) {
+	v := m.rollback_sha
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRollbackSha returns the old "rollback_sha" field's value of the QueueEntry entity.
+// If the QueueEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QueueEntryMutation) OldRollbackSha(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRollbackSha is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRollbackSha requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRollbackSha: %w", err)
+	}
+	return oldValue.RollbackSha, nil
+}
+
+// ResetRollbackSha resets all changes to the "rollback_sha" field.
+func (m *QueueEntryMutation) ResetRollbackSha() {
+	m.rollback_sha = nil
+}
+
+// SetMergeHeadSha sets the "merge_head_sha" field.
+func (m *QueueEntryMutation) SetMergeHeadSha(s string) {
+	m.merge_head_sha = &s
+}
+
+// MergeHeadSha returns the value of the "merge_head_sha" field in the mutation.
+func (m *QueueEntryMutation) MergeHeadSha() (r string, exists bool) {
+	v := m.merge_head_sha
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMergeHeadSha returns the old "merge_head_sha" field's value of the QueueEntry entity.
+// If the QueueEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QueueEntryMutation) OldMergeHeadSha(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMergeHeadSha is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMergeHeadSha requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMergeHeadSha: %w", err)
+	}
+	return oldValue.MergeHeadSha, nil
+}
+
+// ResetMergeHeadSha resets all changes to the "merge_head_sha" field.
+func (m *QueueEntryMutation) ResetMergeHeadSha() {
+	m.merge_head_sha = nil
+}
+
 // SetEnqueuedAt sets the "enqueued_at" field.
 func (m *QueueEntryMutation) SetEnqueuedAt(t time.Time) {
 	m.enqueued_at = &t
@@ -2804,7 +2915,7 @@ func (m *QueueEntryMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *QueueEntryMutation) Fields() []string {
-	fields := make([]string, 0, 4)
+	fields := make([]string, 0, 7)
 	if m.repo != nil {
 		fields = append(fields, queueentry.FieldRepo)
 	}
@@ -2813,6 +2924,15 @@ func (m *QueueEntryMutation) Fields() []string {
 	}
 	if m.pr_number != nil {
 		fields = append(fields, queueentry.FieldPrNumber)
+	}
+	if m.head_sha != nil {
+		fields = append(fields, queueentry.FieldHeadSha)
+	}
+	if m.rollback_sha != nil {
+		fields = append(fields, queueentry.FieldRollbackSha)
+	}
+	if m.merge_head_sha != nil {
+		fields = append(fields, queueentry.FieldMergeHeadSha)
 	}
 	if m.enqueued_at != nil {
 		fields = append(fields, queueentry.FieldEnqueuedAt)
@@ -2831,6 +2951,12 @@ func (m *QueueEntryMutation) Field(name string) (ent.Value, bool) {
 		return m.QueueName()
 	case queueentry.FieldPrNumber:
 		return m.PrNumber()
+	case queueentry.FieldHeadSha:
+		return m.HeadSha()
+	case queueentry.FieldRollbackSha:
+		return m.RollbackSha()
+	case queueentry.FieldMergeHeadSha:
+		return m.MergeHeadSha()
 	case queueentry.FieldEnqueuedAt:
 		return m.EnqueuedAt()
 	}
@@ -2848,6 +2974,12 @@ func (m *QueueEntryMutation) OldField(ctx context.Context, name string) (ent.Val
 		return m.OldQueueName(ctx)
 	case queueentry.FieldPrNumber:
 		return m.OldPrNumber(ctx)
+	case queueentry.FieldHeadSha:
+		return m.OldHeadSha(ctx)
+	case queueentry.FieldRollbackSha:
+		return m.OldRollbackSha(ctx)
+	case queueentry.FieldMergeHeadSha:
+		return m.OldMergeHeadSha(ctx)
 	case queueentry.FieldEnqueuedAt:
 		return m.OldEnqueuedAt(ctx)
 	}
@@ -2879,6 +3011,27 @@ func (m *QueueEntryMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPrNumber(v)
+		return nil
+	case queueentry.FieldHeadSha:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHeadSha(v)
+		return nil
+	case queueentry.FieldRollbackSha:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRollbackSha(v)
+		return nil
+	case queueentry.FieldMergeHeadSha:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMergeHeadSha(v)
 		return nil
 	case queueentry.FieldEnqueuedAt:
 		v, ok := value.(time.Time)
@@ -2959,6 +3112,15 @@ func (m *QueueEntryMutation) ResetField(name string) error {
 		return nil
 	case queueentry.FieldPrNumber:
 		m.ResetPrNumber()
+		return nil
+	case queueentry.FieldHeadSha:
+		m.ResetHeadSha()
+		return nil
+	case queueentry.FieldRollbackSha:
+		m.ResetRollbackSha()
+		return nil
+	case queueentry.FieldMergeHeadSha:
+		m.ResetMergeHeadSha()
 		return nil
 	case queueentry.FieldEnqueuedAt:
 		m.ResetEnqueuedAt()

@@ -188,13 +188,15 @@ type Condition interface {
 - 匹配的规则里若存在 queue action：入队并维护 `queued_label`/`dequeued_label`；
   如果同时没有 queue action 而存在 merge action：检查 `Mergeable` 后调用 merge API（带 head SHA 防并发改动）；
 - `processQueues` 对每个队列调用 `processQueue`：
-  - 按 `queue_entries` 的 `enqueued_at ASC, pr_number ASC` 取队头；
+  - 按 `queue_entries` 的 `enqueued_at ASC, pr_number ASC` 取队头；入队时把当前 PR head SHA 写入 `queue_entries.head_sha`；
   - 重新抓取队头 PR 的最新状态，并重新运行配置校验（非法则出队）、读取 ruleset 审批要求（不足则出队）；
   - 查找该队列的匹配规则：
     - closed/draft/冲突 → 出队；
-    - `CommitsBehind > 0` → `UpdateBranch` 把 base 合并进 head，然后返回等待新 CI；失败则出队并更新 `Merge Queue` check；
+    - `CommitsBehind > 0` → 先记录 `rollback_sha = 当前 head`（已有记录则保留最早的回滚目标）和清空 `merge_head_sha`，再 `UpdateBranch` 把 base 合并进 head，然后返回等待新 CI；失败则出队并更新 `Merge Queue` check；
     - mergeable 且条件满足 → 解析队列规则 `merge_method`（为空时使用仓库设置与 branch ruleset 交集允许的方法）并合并；合并成功清理 `queued_label`，永久合并失败出队并记录原因，临时 GitHub 错误保留队列项并返回错误让 worker 重试；
     - 条件不满足：若引用的 check 有 failure → 出队；若 pending/missing → 更新 `Merge Queue` check 并等待；否则（确定不满足）→ 出队；
+  - 下一轮扫描会同步 `merge_head_sha`：如果当前 head 等于 `rollback_sha` 则不更新；如果不同则记录为 Bot update-branch 产生的 merge commit；如果后续又有用户新 commit，会清除 rollback 状态；
+  - 出队/移除前如果存在 Bot 产生的 merge commit 且当前 head 仍等于 `merge_head_sha`，通过 Git refs API force update PR 分支回 `rollback_sha`，并把 `state.HeadSHA` 更新为回滚后的 head（后续 `queue_blocks` 和 `Merge Queue` check 也按回滚后的 head 记录）；fork PR 不回滚；
   - 出队时删除队列表记录、移除 `queued_label`、添加 `dequeued_label`，并更新 `Merge Queue` check 的原因；只有确定性失败（draft、配置非法、ruleset 不满足、check 失败、merge method 不合法、永久 4xx）写入 `queue_blocks`；冲突、时间/条件不满足、临时 5xx/网络错误不写永久 block，下一次扫描可重新尝试；
   - 每轮最多迭代 50 次，避免异常情况下无限循环。
 - 仓库级并发保护使用数据库表 `repo_locks`（10 分钟 TTL 的租约，进程崩溃后自动过期），多实例部署时同一仓库同一时间只有一个 worker 处理；`store == nil` 的单元测试回退到进程内互斥锁；

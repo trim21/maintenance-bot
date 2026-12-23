@@ -40,6 +40,48 @@ func (_c *QueueEntryCreate) SetPrNumber(v int) *QueueEntryCreate {
 	return _c
 }
 
+// SetHeadSha sets the "head_sha" field.
+func (_c *QueueEntryCreate) SetHeadSha(v string) *QueueEntryCreate {
+	_c.mutation.SetHeadSha(v)
+	return _c
+}
+
+// SetNillableHeadSha sets the "head_sha" field if the given value is not nil.
+func (_c *QueueEntryCreate) SetNillableHeadSha(v *string) *QueueEntryCreate {
+	if v != nil {
+		_c.SetHeadSha(*v)
+	}
+	return _c
+}
+
+// SetRollbackSha sets the "rollback_sha" field.
+func (_c *QueueEntryCreate) SetRollbackSha(v string) *QueueEntryCreate {
+	_c.mutation.SetRollbackSha(v)
+	return _c
+}
+
+// SetNillableRollbackSha sets the "rollback_sha" field if the given value is not nil.
+func (_c *QueueEntryCreate) SetNillableRollbackSha(v *string) *QueueEntryCreate {
+	if v != nil {
+		_c.SetRollbackSha(*v)
+	}
+	return _c
+}
+
+// SetMergeHeadSha sets the "merge_head_sha" field.
+func (_c *QueueEntryCreate) SetMergeHeadSha(v string) *QueueEntryCreate {
+	_c.mutation.SetMergeHeadSha(v)
+	return _c
+}
+
+// SetNillableMergeHeadSha sets the "merge_head_sha" field if the given value is not nil.
+func (_c *QueueEntryCreate) SetNillableMergeHeadSha(v *string) *QueueEntryCreate {
+	if v != nil {
+		_c.SetMergeHeadSha(*v)
+	}
+	return _c
+}
+
 // SetEnqueuedAt sets the "enqueued_at" field.
 func (_c *QueueEntryCreate) SetEnqueuedAt(v time.Time) *QueueEntryCreate {
 	_c.mutation.SetEnqueuedAt(v)
@@ -53,6 +95,7 @@ func (_c *QueueEntryCreate) Mutation() *QueueEntryMutation {
 
 // Save creates the QueueEntry in the database.
 func (_c *QueueEntryCreate) Save(ctx context.Context) (*QueueEntry, error) {
+	_c.defaults()
 	return withHooks(ctx, _c.sqlSave, _c.mutation, _c.hooks)
 }
 
@@ -78,6 +121,22 @@ func (_c *QueueEntryCreate) ExecX(ctx context.Context) {
 	}
 }
 
+// defaults sets the default values of the builder before save.
+func (_c *QueueEntryCreate) defaults() {
+	if _, ok := _c.mutation.HeadSha(); !ok {
+		v := queueentry.DefaultHeadSha
+		_c.mutation.SetHeadSha(v)
+	}
+	if _, ok := _c.mutation.RollbackSha(); !ok {
+		v := queueentry.DefaultRollbackSha
+		_c.mutation.SetRollbackSha(v)
+	}
+	if _, ok := _c.mutation.MergeHeadSha(); !ok {
+		v := queueentry.DefaultMergeHeadSha
+		_c.mutation.SetMergeHeadSha(v)
+	}
+}
+
 // check runs all checks and user-defined validators on the builder.
 func (_c *QueueEntryCreate) check() error {
 	if _, ok := _c.mutation.Repo(); !ok {
@@ -88,6 +147,15 @@ func (_c *QueueEntryCreate) check() error {
 	}
 	if _, ok := _c.mutation.PrNumber(); !ok {
 		return &ValidationError{Name: "pr_number", err: errors.New(`ent: missing required field "QueueEntry.pr_number"`)}
+	}
+	if _, ok := _c.mutation.HeadSha(); !ok {
+		return &ValidationError{Name: "head_sha", err: errors.New(`ent: missing required field "QueueEntry.head_sha"`)}
+	}
+	if _, ok := _c.mutation.RollbackSha(); !ok {
+		return &ValidationError{Name: "rollback_sha", err: errors.New(`ent: missing required field "QueueEntry.rollback_sha"`)}
+	}
+	if _, ok := _c.mutation.MergeHeadSha(); !ok {
+		return &ValidationError{Name: "merge_head_sha", err: errors.New(`ent: missing required field "QueueEntry.merge_head_sha"`)}
 	}
 	if _, ok := _c.mutation.EnqueuedAt(); !ok {
 		return &ValidationError{Name: "enqueued_at", err: errors.New(`ent: missing required field "QueueEntry.enqueued_at"`)}
@@ -130,6 +198,18 @@ func (_c *QueueEntryCreate) createSpec() (*QueueEntry, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.PrNumber(); ok {
 		_spec.SetField(queueentry.FieldPrNumber, field.TypeInt, value)
 		_node.PrNumber = value
+	}
+	if value, ok := _c.mutation.HeadSha(); ok {
+		_spec.SetField(queueentry.FieldHeadSha, field.TypeString, value)
+		_node.HeadSha = value
+	}
+	if value, ok := _c.mutation.RollbackSha(); ok {
+		_spec.SetField(queueentry.FieldRollbackSha, field.TypeString, value)
+		_node.RollbackSha = value
+	}
+	if value, ok := _c.mutation.MergeHeadSha(); ok {
+		_spec.SetField(queueentry.FieldMergeHeadSha, field.TypeString, value)
+		_node.MergeHeadSha = value
 	}
 	if value, ok := _c.mutation.EnqueuedAt(); ok {
 		_spec.SetField(queueentry.FieldEnqueuedAt, field.TypeTime, value)
@@ -226,6 +306,42 @@ func (u *QueueEntryUpsert) UpdatePrNumber() *QueueEntryUpsert {
 // AddPrNumber adds v to the "pr_number" field.
 func (u *QueueEntryUpsert) AddPrNumber(v int) *QueueEntryUpsert {
 	u.Add(queueentry.FieldPrNumber, v)
+	return u
+}
+
+// SetHeadSha sets the "head_sha" field.
+func (u *QueueEntryUpsert) SetHeadSha(v string) *QueueEntryUpsert {
+	u.Set(queueentry.FieldHeadSha, v)
+	return u
+}
+
+// UpdateHeadSha sets the "head_sha" field to the value that was provided on create.
+func (u *QueueEntryUpsert) UpdateHeadSha() *QueueEntryUpsert {
+	u.SetExcluded(queueentry.FieldHeadSha)
+	return u
+}
+
+// SetRollbackSha sets the "rollback_sha" field.
+func (u *QueueEntryUpsert) SetRollbackSha(v string) *QueueEntryUpsert {
+	u.Set(queueentry.FieldRollbackSha, v)
+	return u
+}
+
+// UpdateRollbackSha sets the "rollback_sha" field to the value that was provided on create.
+func (u *QueueEntryUpsert) UpdateRollbackSha() *QueueEntryUpsert {
+	u.SetExcluded(queueentry.FieldRollbackSha)
+	return u
+}
+
+// SetMergeHeadSha sets the "merge_head_sha" field.
+func (u *QueueEntryUpsert) SetMergeHeadSha(v string) *QueueEntryUpsert {
+	u.Set(queueentry.FieldMergeHeadSha, v)
+	return u
+}
+
+// UpdateMergeHeadSha sets the "merge_head_sha" field to the value that was provided on create.
+func (u *QueueEntryUpsert) UpdateMergeHeadSha() *QueueEntryUpsert {
+	u.SetExcluded(queueentry.FieldMergeHeadSha)
 	return u
 }
 
@@ -330,6 +446,48 @@ func (u *QueueEntryUpsertOne) UpdatePrNumber() *QueueEntryUpsertOne {
 	})
 }
 
+// SetHeadSha sets the "head_sha" field.
+func (u *QueueEntryUpsertOne) SetHeadSha(v string) *QueueEntryUpsertOne {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.SetHeadSha(v)
+	})
+}
+
+// UpdateHeadSha sets the "head_sha" field to the value that was provided on create.
+func (u *QueueEntryUpsertOne) UpdateHeadSha() *QueueEntryUpsertOne {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.UpdateHeadSha()
+	})
+}
+
+// SetRollbackSha sets the "rollback_sha" field.
+func (u *QueueEntryUpsertOne) SetRollbackSha(v string) *QueueEntryUpsertOne {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.SetRollbackSha(v)
+	})
+}
+
+// UpdateRollbackSha sets the "rollback_sha" field to the value that was provided on create.
+func (u *QueueEntryUpsertOne) UpdateRollbackSha() *QueueEntryUpsertOne {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.UpdateRollbackSha()
+	})
+}
+
+// SetMergeHeadSha sets the "merge_head_sha" field.
+func (u *QueueEntryUpsertOne) SetMergeHeadSha(v string) *QueueEntryUpsertOne {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.SetMergeHeadSha(v)
+	})
+}
+
+// UpdateMergeHeadSha sets the "merge_head_sha" field to the value that was provided on create.
+func (u *QueueEntryUpsertOne) UpdateMergeHeadSha() *QueueEntryUpsertOne {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.UpdateMergeHeadSha()
+	})
+}
+
 // SetEnqueuedAt sets the "enqueued_at" field.
 func (u *QueueEntryUpsertOne) SetEnqueuedAt(v time.Time) *QueueEntryUpsertOne {
 	return u.Update(func(s *QueueEntryUpsert) {
@@ -396,6 +554,7 @@ func (_c *QueueEntryCreateBulk) Save(ctx context.Context) ([]*QueueEntry, error)
 	for i := range _c.builders {
 		func(i int, root context.Context) {
 			builder := _c.builders[i]
+			builder.defaults()
 			var mut Mutator = MutateFunc(func(ctx context.Context, m Mutation) (Value, error) {
 				mutation, ok := m.(*QueueEntryMutation)
 				if !ok {
@@ -593,6 +752,48 @@ func (u *QueueEntryUpsertBulk) AddPrNumber(v int) *QueueEntryUpsertBulk {
 func (u *QueueEntryUpsertBulk) UpdatePrNumber() *QueueEntryUpsertBulk {
 	return u.Update(func(s *QueueEntryUpsert) {
 		s.UpdatePrNumber()
+	})
+}
+
+// SetHeadSha sets the "head_sha" field.
+func (u *QueueEntryUpsertBulk) SetHeadSha(v string) *QueueEntryUpsertBulk {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.SetHeadSha(v)
+	})
+}
+
+// UpdateHeadSha sets the "head_sha" field to the value that was provided on create.
+func (u *QueueEntryUpsertBulk) UpdateHeadSha() *QueueEntryUpsertBulk {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.UpdateHeadSha()
+	})
+}
+
+// SetRollbackSha sets the "rollback_sha" field.
+func (u *QueueEntryUpsertBulk) SetRollbackSha(v string) *QueueEntryUpsertBulk {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.SetRollbackSha(v)
+	})
+}
+
+// UpdateRollbackSha sets the "rollback_sha" field to the value that was provided on create.
+func (u *QueueEntryUpsertBulk) UpdateRollbackSha() *QueueEntryUpsertBulk {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.UpdateRollbackSha()
+	})
+}
+
+// SetMergeHeadSha sets the "merge_head_sha" field.
+func (u *QueueEntryUpsertBulk) SetMergeHeadSha(v string) *QueueEntryUpsertBulk {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.SetMergeHeadSha(v)
+	})
+}
+
+// UpdateMergeHeadSha sets the "merge_head_sha" field to the value that was provided on create.
+func (u *QueueEntryUpsertBulk) UpdateMergeHeadSha() *QueueEntryUpsertBulk {
+	return u.Update(func(s *QueueEntryUpsert) {
+		s.UpdateMergeHeadSha()
 	})
 }
 
