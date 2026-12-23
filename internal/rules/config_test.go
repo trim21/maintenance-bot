@@ -34,8 +34,8 @@ pull_request_rules:
       - or:
           - author == renovate[bot]
           - author == dependabot[bot]
-      - label == dependencies
-      - label != ci:manual-merge
+      - 'contains(labels, "dependencies")'
+      - 'not(contains(labels, "ci:manual-merge"))'
     actions:
       label:
         add:
@@ -47,7 +47,7 @@ pull_request_rules:
       - commits-behind == 0
       - or:
           - approved-count >= 1
-          - label == ci:auto-merge
+          - 'contains(labels, "ci:auto-merge")'
       - not:
           and:
             - head =* renovate/lockfile-maintenance-*
@@ -62,14 +62,14 @@ pull_request_rules:
   - name: direct squash merge
     conditions:
       - base == master
-      - label == ci:auto-merge
+      - 'contains(labels, "ci:auto-merge")'
     actions:
       merge:
         method: squash
 
   - name: backport to 7.x
     conditions:
-      - label == backport/7.x
+      - 'contains(labels, "backport/7.x")'
     actions:
       backport:
         branches:

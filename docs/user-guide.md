@@ -39,7 +39,7 @@ pull_request_rules:
       - commits-behind == 0
       - or:
           - approved-count >= 1
-          - label == ci:auto-merge
+          - 'contains(labels, "ci:auto-merge")'
       - not:
           and:
             - "head =* renovate/lockfile-maintenance-*"
@@ -110,7 +110,7 @@ conditions:
   - base == master
   - or:
       - approved-count >= 1
-      - label == ci:auto-merge
+      - 'contains(labels, "ci:auto-merge")'
   - not:
       and:
         - "head =* renovate/lockfile-maintenance-*"
@@ -122,7 +122,7 @@ conditions:
 ```yaml
 conditions:
   - base == master
-  - 'or(["approved-count >= 1", "label == ci:auto-merge"])'
+  - 'or(["approved-count >= 1", "contains(labels, ci:auto-merge)"])'
   - 'not(and(["head =* renovate/lockfile-maintenance-*", "created-at > 24h ago"]))'
 ```
 
@@ -135,13 +135,19 @@ conditions:
 - `not(expr)`：对单个条件取反，例如 `not(head =* renovate/*)`、`not(title =~ "(?i).*\\[wip\\].*")`；
 - `and([...])` / `or([...])`：对所有子条件做 AND / OR，可以嵌套，例如 `not(and(["head =* renovate/lockfile-maintenance-*", "created-at > 24h ago"]))`；
 - 子条件可以是一个表达式字符串（通常用双引号包起来），也可以是嵌套的函数调用；
-- `!~` 和 `!*` 已移除，取反统一使用 `not(...)`；`!=` 运算符保留。
+- 列表字段（`labels`、`approved-by`、`changes-requested-by`）使用函数式条件：
+  - `contains(field, "value")`：列表包含该值，例如 `contains(labels, "ci:auto-merge")`；
+  - `matches(field, "regex")`：列表中任意一项匹配 RE2 正则（整串匹配），例如 `matches(labels, "ci:.*")`；
+  - `glob(field, "pattern")`：列表中任意一项匹配 glob（整串匹配），例如 `glob(labels, "ci:*")`；
+  - 取反使用 `not(...)`，例如 `not(contains(labels, "ci:manual-merge"))`；
+- 旧版的 `label ==` / `label !=` / `label =~` / `label =*` 以及 `approved-by`、`changes-requested-by` 的运算符写法已移除；
+- `!~` 和 `!*` 已移除，取反统一使用 `not(...)`；标量字段的 `!=` 运算符保留。
 
 ### 运算符
 
 | 运算符 | 含义 |
 | --- | --- |
-| `==` / `!=` | 相等 / 不等 |
+| `==` / `!=` | 相等 / 不等（用于标量字段） |
 | `>` / `>=` / `<` / `<=` | 数值或时间比较 |
 | `=~` | RE2 正则，**整串匹配**；`(?i)` 等内联 flag 可用 |
 | `=*` | glob，整串匹配：`*` 匹配任意字符（含 `/`），`?` 匹配单字符 |
@@ -157,12 +163,12 @@ conditions:
 | 字段 | 含义 |
 | --- | --- |
 | `base`、`head`、`author`、`title` | PR 字符串字段 |
-| `label` | PR 是否带某标签；`==`/`!=` 判断存在性；`=~`/`=*` 匹配任意标签名 |
+| `labels` | PR 标签集合；用 `contains(labels, "x")` 判断包含，`matches`/`glob` 匹配任意标签名 |
 | `conflict`、`draft`、`merged`、`closed` | 布尔条件，直接写字段名；取反用 `not` |
 | `commits-behind` | head 落后 base 的提交数 |
-| `approved-by` | 当前批准 review 的用户名列表；`==`/`!=` 判断成员，`=~`/`=*` 匹配任意成员 |
+| `approved-by` | 当前批准 review 的用户名列表；用 `contains`/`matches`/`glob` 判断成员或匹配任意成员 |
 | `approved-count` | 当前批准 review 的用户数 |
-| `changes-requested-by` | 当前 request changes review 的用户名列表；支持 `==`/`!=`/`=~`/`=*` |
+| `changes-requested-by` | 当前 request changes review 的用户名列表；用 `contains`/`matches`/`glob` 判断成员或匹配任意成员 |
 | `changes-requested-count` | 当前 request changes review 的用户数 |
 | `review-threads-unresolved` | 未解决的 review thread 数（通过 GraphQL 查询） |
 | `created-at` | PR 创建时间，与 `now - duration` 的时间点比较；如 `created-at > 24h ago` 表示最近 24 小时内创建。支持 `d`/`h`/`m`/`s` 和 `HH:MM[:SS]` |
@@ -298,8 +304,8 @@ pull_request_rules:
       - or:
           - author == renovate[bot]
           - author == dependabot[bot]
-      - label == dependencies
-      - label != ci:manual-merge
+      - 'contains(labels, "dependencies")'
+      - 'not(contains(labels, "ci:manual-merge"))'
     actions:
       label:
         add:
@@ -316,7 +322,7 @@ pull_request_rules:
       - commits-behind == 0
       - or:
           - approved-count >= 1
-          - label == ci:auto-merge
+          - 'contains(labels, "ci:auto-merge")'
       - check[lint] == success
       - check[test] == success
     actions:
