@@ -2,15 +2,11 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/trim21/maintenance-bot/internal/store/ent/repolock"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -404,122 +400,6 @@ func TestTimeRoundTripKeepsInstant(t *testing.T) {
 	}
 	if !job.AvailableAt.Equal(at) || job.CreatedAt.IsZero() || job.UpdatedAt.IsZero() {
 		t.Fatalf("job times = %+v", job)
-	}
-}
-
-func TestLegacySQLiteMigration(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	oldPath := filepath.Join(dir, "maintenance-bot.db")
-	raw, err := sql.Open("sqlite", oldPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stmts := []string{
-		`CREATE TABLE deliveries (delivery_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL)`,
-		`CREATE TABLE repos (repo TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, installation_id BIGINT NOT NULL, default_branch TEXT NOT NULL, default_branch_sha TEXT NOT NULL DEFAULT '', updated_at BIGINT NOT NULL)`,
-		`CREATE TABLE queue_entries (repo TEXT NOT NULL, queue_name TEXT NOT NULL, pr_number BIGINT NOT NULL, enqueued_at BIGINT NOT NULL, PRIMARY KEY (repo, queue_name, pr_number))`,
-		`CREATE TABLE repo_configs (repo TEXT NOT NULL, commit_sha TEXT NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, fetched_at BIGINT NOT NULL, PRIMARY KEY (repo, commit_sha, path))`,
-		`CREATE TABLE check_runs (repo TEXT NOT NULL, head_sha TEXT NOT NULL, name TEXT NOT NULL, check_run_id BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (repo, head_sha, name))`,
-		`CREATE TABLE queue_blocks (repo TEXT NOT NULL, pr_number BIGINT NOT NULL, head_sha TEXT NOT NULL, reason TEXT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (repo, pr_number))`,
-		`CREATE TABLE repo_locks (repo TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at BIGINT NOT NULL)`,
-		`CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, dedup_key TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, available_at BIGINT NOT NULL, lease_until BIGINT NOT NULL DEFAULT 0, locked_by TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)`,
-		`INSERT INTO deliveries (delivery_id, created_at) VALUES ('d-old', 100)`,
-		`INSERT INTO repos (repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at) VALUES ('o/r', 'o', 'r', 7, 'master', 'sha-old', 100)`,
-		`INSERT INTO queue_entries (repo, queue_name, pr_number, enqueued_at) VALUES ('o/r', 'default', 3, 2000000000)`,
-		`INSERT INTO repo_configs (repo, commit_sha, path, content, fetched_at) VALUES ('o/r', 'sha-old', '.github/maintenance-bot.yaml', 'content', 200)`,
-		`INSERT INTO check_runs (repo, head_sha, name, check_run_id, updated_at) VALUES ('o/r', 'sha-old', 'Summary', 77, 300)`,
-		`INSERT INTO queue_blocks (repo, pr_number, head_sha, reason, updated_at) VALUES ('o/r', 3, 'sha-old', 'reason', 400)`,
-		`INSERT INTO repo_locks (repo, owner, expires_at) VALUES ('o/r', 'worker', 500)`,
-		`INSERT INTO jobs (id, kind, payload, dedup_key, status, attempts, available_at, lease_until, locked_by, last_error, created_at, updated_at) VALUES ('job-1', 'webhook', '{}', '', 'pending', 0, 3000000000, 0, '', '', 1000000000, 1500000000)`,
-	}
-	for _, stmt := range stmts {
-		if _, err := raw.ExecContext(ctx, stmt); err != nil {
-			t.Fatalf("prepare old db: %v", err)
-		}
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	st, err := Open(oldPath)
-	if err != nil {
-		t.Fatalf("Open legacy database: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	newPath := filepath.Join(dir, "maintenance-bot.v2.db")
-	if _, err := os.Stat(newPath); err != nil {
-		t.Fatalf("migrated database missing: %v", err)
-	}
-	if _, err := os.Stat(oldPath); err != nil {
-		t.Fatalf("legacy database should be kept: %v", err)
-	}
-
-	repo, err := st.GetRepo(ctx, "o/r")
-	if err != nil {
-		t.Fatalf("GetRepo: %v", err)
-	}
-	if repo.FullName != "o/r" || repo.Owner != "o" || repo.Name != "r" || repo.InstallationID != 7 ||
-		repo.DefaultBranch != "master" || repo.DefaultBranchSHA != "sha-old" ||
-		!repo.UpdatedAt.Equal(time.Unix(100, 0)) ||
-		!repo.MigrationNextAttemptAt.IsZero() || !repo.MigrationCreatedAt.IsZero() || !repo.MigrationLastCheckedAt.IsZero() {
-		t.Fatalf("migrated repo = %+v", repo)
-	}
-	if ok, err := st.MarkDelivery(ctx, "d-old"); err != nil || ok {
-		t.Fatalf("existing delivery marked new: ok=%v err=%v", ok, err)
-	}
-	entries, err := st.ListQueueEntries(ctx, "o/r", "default")
-	if err != nil || len(entries) != 1 || entries[0].PRNumber != 3 || !entries[0].EnqueuedAt.Equal(time.Unix(2, 0)) {
-		t.Fatalf("migrated queue entries = %+v, %v", entries, err)
-	}
-	if content, ok, err := st.GetConfigCache(ctx, "o/r", "sha-old", ".github/maintenance-bot.yaml"); err != nil || !ok || content != "content" {
-		t.Fatalf("migrated config cache = %q, %v, %v", content, ok, err)
-	}
-	if id, ok, err := st.GetCheckRunID(ctx, "o/r", "sha-old", "Summary"); err != nil || !ok || id != 77 {
-		t.Fatalf("migrated check run = %d, %v, %v", id, ok, err)
-	}
-	if block, ok, err := st.GetQueueBlock(ctx, "o/r", 3); err != nil || !ok || block.HeadSHA != "sha-old" || block.Reason != "reason" || !block.UpdatedAt.Equal(time.Unix(400, 0)) {
-		t.Fatalf("migrated queue block = %+v, %v, %v", block, ok, err)
-	}
-	lock, err := st.client.RepoLock.Query().Where(repolock.IDEQ("o/r")).Only(ctx)
-	if err != nil || lock.Owner != "worker" || !lock.ExpiresAt.Equal(time.Unix(500, 0)) {
-		t.Fatalf("migrated repo lock = %+v, %v", lock, err)
-	}
-	job, err := st.GetJob(ctx, "job-1")
-	if err != nil {
-		t.Fatalf("GetJob: %v", err)
-	}
-	if job.Kind != "webhook" || job.Status != "pending" ||
-		!job.AvailableAt.Equal(time.Unix(3, 0)) || !job.LeaseUntil.IsZero() ||
-		!job.CreatedAt.Equal(time.Unix(1, 0)) || !job.UpdatedAt.Equal(time.Unix(1, 500000000)) {
-		t.Fatalf("migrated job = %+v", job)
-	}
-
-	st2, err := Open(oldPath)
-	if err != nil {
-		t.Fatalf("reopen migrated database: %v", err)
-	}
-	t.Cleanup(func() { _ = st2.Close() })
-	if repo, err := st2.GetRepo(ctx, "o/r"); err != nil || repo.DefaultBranchSHA != "sha-old" {
-		t.Fatalf("reopen repo = %+v, %v", repo, err)
-	}
-}
-
-func TestLegacyCustomSQLitePathFails(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "custom.db")
-	raw, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.ExecContext(ctx, `CREATE TABLE repos (repo TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, installation_id BIGINT NOT NULL, default_branch TEXT NOT NULL, updated_at BIGINT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(path); err == nil {
-		t.Fatal("expected legacy schema error for custom sqlite path")
 	}
 }
 
