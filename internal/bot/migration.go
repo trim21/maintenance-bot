@@ -109,10 +109,10 @@ func (e *Engine) InitializeMigrationState(ctx context.Context) error {
 	}
 	for i := range repos {
 		repo := &repos[i]
-		if repo.MigrationState != migrationStateNotCreated || repo.MigrationError != "" || repo.MigrationNextAttemptAt == 0 {
+		if repo.MigrationState != migrationStateNotCreated || repo.MigrationError != "" || repo.MigrationNextAttemptAt.IsZero() {
 			continue
 		}
-		repo.MigrationNextAttemptAt = 0
+		repo.MigrationNextAttemptAt = time.Time{}
 		if err := e.store.UpdateRepoMigration(ctx, *repo); err != nil {
 			return err
 		}
@@ -123,10 +123,10 @@ func (e *Engine) InitializeMigrationState(ctx context.Context) error {
 func migrationCandidateDue(repo store.Repo, now time.Time, cfg Config) bool {
 	switch repo.MigrationState {
 	case migrationStateCreating:
-		return repo.MigrationNextAttemptAt <= now.Unix()
+		return !repo.MigrationNextAttemptAt.After(now)
 	case "", migrationStateNotCreated:
-		if repo.MigrationError != "" || repo.MigrationNextAttemptAt != 0 {
-			return repo.MigrationNextAttemptAt <= now.Unix()
+		if repo.MigrationError != "" || !repo.MigrationNextAttemptAt.IsZero() {
+			return !repo.MigrationNextAttemptAt.After(now)
 		}
 		return !now.Before(migrationDueAt(repo.FullName, cfg))
 	default:
@@ -142,7 +142,7 @@ func (e *Engine) RunMigrationTick(ctx context.Context, now time.Time, cfg Config
 		return err
 	}
 	var firstErr error
-	checks, err := e.store.ListReposDueForMigrationCheck(ctx, now.Unix(), 10)
+	checks, err := e.store.ListReposDueForMigrationCheck(ctx, now, 10)
 	if err != nil {
 		return err
 	}
@@ -228,8 +228,8 @@ func (e *Engine) attemptMigration(ctx context.Context, repo *store.Repo, now tim
 			repo.MigrationPRNumber = existing.GetNumber()
 			repo.MigrationPRURL = existing.GetHTMLURL()
 			repo.MigrationBranch = branch
-			repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
-			repo.MigrationLastCheckedAt = now.Unix()
+			repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval)
+			repo.MigrationLastCheckedAt = now
 			repo.MigrationError = ""
 			return e.store.UpdateRepoMigration(ctx, *repo)
 		}
@@ -299,9 +299,9 @@ func (e *Engine) attemptMigration(ctx context.Context, repo *store.Repo, now tim
 		repo.MigrationPRNumber = pr.GetNumber()
 		repo.MigrationPRURL = pr.GetHTMLURL()
 		repo.MigrationBranch = branch
-		repo.MigrationCreatedAt = now.Unix()
-		repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
-		repo.MigrationLastCheckedAt = now.Unix()
+		repo.MigrationCreatedAt = now
+		repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval)
+		repo.MigrationLastCheckedAt = now
 		repo.MigrationError = ""
 		if err := e.store.UpdateRepoMigration(ctx, *repo); err != nil {
 			return err
@@ -379,9 +379,9 @@ func (e *Engine) attemptMigration(ctx context.Context, repo *store.Repo, now tim
 	repo.MigrationPRURL = pr.GetHTMLURL()
 	repo.MigrationBranch = branch
 	repo.MigrationLegacySHA = legacySHA
-	repo.MigrationCreatedAt = now.Unix()
-	repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
-	repo.MigrationLastCheckedAt = now.Unix()
+	repo.MigrationCreatedAt = now
+	repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval)
+	repo.MigrationLastCheckedAt = now
 	repo.MigrationError = ""
 	if err := e.store.UpdateRepoMigration(ctx, *repo); err != nil {
 		return err
@@ -393,14 +393,14 @@ func (e *Engine) attemptMigration(ctx context.Context, repo *store.Repo, now tim
 func (e *Engine) setMigrationState(ctx context.Context, repo *store.Repo, state, errText string, next time.Time) error {
 	repo.MigrationState = state
 	repo.MigrationError = errText
-	repo.MigrationNextAttemptAt = next.Unix()
+	repo.MigrationNextAttemptAt = next
 	return e.store.UpdateRepoMigration(ctx, *repo)
 }
 
 func (e *Engine) markMigrationSkipped(ctx context.Context, repo *store.Repo, state string, now time.Time, reason string) error {
 	repo.MigrationState = state
-	repo.MigrationNextAttemptAt = 0
-	repo.MigrationLastCheckedAt = now.Unix()
+	repo.MigrationNextAttemptAt = time.Time{}
+	repo.MigrationLastCheckedAt = now
 	repo.MigrationError = reason
 	return e.store.UpdateRepoMigration(ctx, *repo)
 }
@@ -416,15 +416,15 @@ func deleteMigrationBranch(ctx context.Context, rest *github.Client, repo *store
 
 func (e *Engine) recordMigrationFailure(ctx context.Context, repo *store.Repo, now time.Time, err error) error {
 	repo.MigrationError = err.Error()
-	repo.MigrationLastCheckedAt = now.Unix()
+	repo.MigrationLastCheckedAt = now
 	if isPermanentMigrationError(err) {
 		repo.MigrationState = migrationStateFailed
-		repo.MigrationNextAttemptAt = 0
+		repo.MigrationNextAttemptAt = time.Time{}
 	} else {
 		// Permission changes and transient GitHub errors should recover without
 		// requiring manual state cleanup.
 		repo.MigrationState = migrationStateNotCreated
-		repo.MigrationNextAttemptAt = now.Add(migrationRetryDelay).Unix()
+		repo.MigrationNextAttemptAt = now.Add(migrationRetryDelay)
 	}
 	if updateErr := e.store.UpdateRepoMigration(ctx, *repo); updateErr != nil {
 		return fmt.Errorf("%w (also failed to save migration state: %v)", err, updateErr)
@@ -435,8 +435,8 @@ func (e *Engine) recordMigrationFailure(ctx context.Context, repo *store.Repo, n
 func (e *Engine) refreshMigrationPR(ctx context.Context, repo store.Repo, now time.Time) error {
 	if repo.MigrationPRNumber <= 0 {
 		repo.MigrationState = migrationStateFailed
-		repo.MigrationNextAttemptAt = 0
-		repo.MigrationLastCheckedAt = now.Unix()
+		repo.MigrationNextAttemptAt = time.Time{}
+		repo.MigrationLastCheckedAt = now
 		repo.MigrationError = "open migration state without pull request number"
 		return e.store.UpdateRepoMigration(ctx, repo)
 	}
@@ -446,13 +446,13 @@ func (e *Engine) refreshMigrationPR(ctx context.Context, repo store.Repo, now ti
 	}
 	allowed, err := repositoryAllowsPullRequests(ctx, cp.rest, repo.Owner, repo.Name)
 	if err != nil {
-		repo.MigrationLastCheckedAt = now.Unix()
+		repo.MigrationLastCheckedAt = now
 		repo.MigrationError = err.Error()
 		if isNotFound(err) {
 			repo.MigrationState = migrationStateClosed
-			repo.MigrationNextAttemptAt = 0
+			repo.MigrationNextAttemptAt = time.Time{}
 		} else {
-			repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
+			repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval)
 		}
 		if updateErr := e.store.UpdateRepoMigration(ctx, repo); updateErr != nil {
 			return updateErr
@@ -465,33 +465,33 @@ func (e *Engine) refreshMigrationPR(ctx context.Context, repo store.Repo, now ti
 	}
 	pr, _, err := cp.rest.PullRequests.Get(ctx, repo.Owner, repo.Name, repo.MigrationPRNumber)
 	if err != nil {
-		repo.MigrationLastCheckedAt = now.Unix()
+		repo.MigrationLastCheckedAt = now
 		repo.MigrationError = err.Error()
 		if isNotFound(err) {
 			repo.MigrationState = migrationStateClosed
-			repo.MigrationNextAttemptAt = 0
+			repo.MigrationNextAttemptAt = time.Time{}
 		} else {
-			repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
+			repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval)
 		}
 		if updateErr := e.store.UpdateRepoMigration(ctx, repo); updateErr != nil {
 			return updateErr
 		}
 		return err
 	}
-	repo.MigrationLastCheckedAt = now.Unix()
+	repo.MigrationLastCheckedAt = now
 	repo.MigrationError = ""
 	if pr.GetMerged() || pr.MergedAt != nil {
 		repo.MigrationState = migrationStateMerged
-		repo.MigrationNextAttemptAt = 0
+		repo.MigrationNextAttemptAt = time.Time{}
 	} else if pr.GetState() == "closed" {
 		repo.MigrationState = migrationStateClosed
-		repo.MigrationNextAttemptAt = 0
+		repo.MigrationNextAttemptAt = time.Time{}
 	} else {
 		if pr.GetTitle() == legacyMigrationPRTitle || pr.GetTitle() == previousMigrationPRTitle {
 			title := migrationPRTitle
 			if _, _, err := cp.rest.PullRequests.Edit(ctx, repo.Owner, repo.Name, repo.MigrationPRNumber, &github.PullRequest{Title: &title}); err != nil {
 				repo.MigrationState = migrationStateOpen
-				repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
+				repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval)
 				repo.MigrationError = fmt.Sprintf("update migration pull request title: %v", err)
 				if updateErr := e.store.UpdateRepoMigration(ctx, repo); updateErr != nil {
 					return updateErr
@@ -500,7 +500,7 @@ func (e *Engine) refreshMigrationPR(ctx context.Context, repo store.Repo, now ti
 			}
 		}
 		repo.MigrationState = migrationStateOpen
-		repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval).Unix()
+		repo.MigrationNextAttemptAt = now.Add(migrationCheckInterval)
 	}
 	return e.store.UpdateRepoMigration(ctx, repo)
 }

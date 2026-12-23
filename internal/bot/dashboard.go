@@ -106,18 +106,11 @@ type dashboardView struct {
 	Jobs   []dashboardJobView
 }
 
-func formatUnix(sec int64) string {
-	if sec <= 0 {
+func formatTime(t time.Time) string {
+	if t.IsZero() {
 		return ""
 	}
-	return time.Unix(sec, 0).UTC().Format("2006-01-02 15:04:05 UTC")
-}
-
-func formatUnixNano(ns int64) string {
-	if ns <= 0 {
-		return ""
-	}
-	return time.Unix(0, ns).UTC().Format("2006-01-02 15:04:05 UTC")
+	return t.UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
 func (d *dashboard) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +153,7 @@ func (d *dashboard) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		view.Repos = append(view.Repos, dashboardRepoView{
 			FullName:          repo.FullName,
 			DefaultBranch:     repo.DefaultBranch,
-			UpdatedAt:         formatUnix(repo.UpdatedAt),
+			UpdatedAt:         formatTime(repo.UpdatedAt),
 			MigrationState:    repo.MigrationState,
 			MigrationPRNumber: repo.MigrationPRNumber,
 			MigrationPRURL:    repo.MigrationPRURL,
@@ -172,7 +165,7 @@ func (d *dashboard) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			Repo:       entry.Repo,
 			Queue:      entry.QueueName,
 			PR:         entry.PRNumber,
-			EnqueuedAt: formatUnixNano(entry.EnqueuedAt),
+			EnqueuedAt: formatTime(entry.EnqueuedAt),
 		})
 	}
 	for _, block := range blocks {
@@ -181,7 +174,7 @@ func (d *dashboard) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			PR:        block.PRNumber,
 			HeadSHA:   block.HeadSHA,
 			Reason:    block.Reason,
-			UpdatedAt: formatUnix(block.UpdatedAt),
+			UpdatedAt: formatTime(block.UpdatedAt),
 		})
 	}
 	for _, record := range jobs {
@@ -217,8 +210,8 @@ func (d *dashboard) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			Status:      record.Status,
 			Attempts:    record.Attempts,
 			LastError:   record.LastError,
-			AvailableAt: formatUnixNano(record.AvailableAt),
-			UpdatedAt:   formatUnixNano(record.UpdatedAt),
+			AvailableAt: formatTime(record.AvailableAt),
+			UpdatedAt:   formatTime(record.UpdatedAt),
 		})
 	}
 
@@ -266,7 +259,7 @@ func (d *dashboard) handlePRDebug(w http.ResponseWriter, r *http.Request) {
 		view.Repos = append(view.Repos, dashboardRepoView{
 			FullName:          repo.FullName,
 			DefaultBranch:     repo.DefaultBranch,
-			UpdatedAt:         formatUnix(repo.UpdatedAt),
+			UpdatedAt:         formatTime(repo.UpdatedAt),
 			MigrationState:    repo.MigrationState,
 			MigrationPRNumber: repo.MigrationPRNumber,
 			MigrationPRURL:    repo.MigrationPRURL,

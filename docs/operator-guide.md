@@ -95,7 +95,7 @@ docker build -t maintenance-bot:local .
 ## 3. 运行
 
 ```sh
-DATABASE_URL=data/maintenance-bot.db \
+DATABASE_URL=data/maintenance-bot.v2.db \
 GITHUB_APP_ID=123456 \
 GITHUB_APP_PRIVATE_KEY_FILE=/path/to/private-key.pem \
 GITHUB_WEBHOOK_SECRET=... \
@@ -114,11 +114,11 @@ docker run -d --name maintenance-bot \
   -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/github-app.pem \
   -e GITHUB_WEBHOOK_SECRET=... \
   -e GITHUB_APP_SLUG=maintenance-bot \
-  -e DATABASE_URL=/data/maintenance-bot.db \
+  -e DATABASE_URL=/data/maintenance-bot.v2.db \
   ghcr.io/trim21/maintenance-bot:latest
 ```
 
-> 镜像默认工作目录为 `/`，默认 `DATABASE_URL=data/maintenance-bot.db` 会写入 `/data/maintenance-bot.db`，与 `VOLUME /data` 对应。也可以显式传入绝对路径。
+> 镜像默认工作目录为 `/`，默认 `DATABASE_URL=data/maintenance-bot.v2.db` 会写入 `/data/maintenance-bot.v2.db`，与 `VOLUME /data` 对应。也可以显式传入绝对路径。升级时如果同目录存在旧默认文件 `maintenance-bot.db`，首次启动会自动迁移到 `maintenance-bot.v2.db` 并保留旧文件作备份。
 
 ### 环境变量
 
@@ -129,7 +129,7 @@ docker run -d --name maintenance-bot \
 | `GITHUB_APP_PRIVATE_KEY_FILE` | 与 `GITHUB_APP_PRIVATE_KEY` 二选一 | PEM 私钥文件路径（容器内路径，推荐只读挂载） |
 | `GITHUB_APP_PRIVATE_KEY` | 与 `GITHUB_APP_PRIVATE_KEY_FILE` 二选一 | PEM 私钥内容，或 base64 编码后的 PEM；两者都未设置时启动失败 |
 | `GITHUB_WEBHOOK_SECRET` | 必填 | Webhook secret |
-| `DATABASE_URL` | `data/maintenance-bot.db` | SQLite 文件路径；`postgres://...` 或 `postgresql://...` 使用 PostgreSQL |
+| `DATABASE_URL` | `data/maintenance-bot.v2.db` | SQLite 文件路径；`postgres://...` 或 `postgresql://...` 使用 PostgreSQL。旧 SQLite 默认文件名 `maintenance-bot.db` 会在首次启动时自动迁移到同目录的 `maintenance-bot.v2.db` |
 | `CONCURRENCY` | `4` | worker 并发数 |
 | `SCAN_INTERVAL` | `2h` | 仓库空闲多久后触发全量重扫；`0` 关闭。有 webhook 事件时即时触发扫描，只有连续无事件的空闲仓库才会在后台定时检查时被重扫（后台每分钟只查询数据库，不请求 GitHub API），用于发现时间条件、等待中的队列 PR，同时刷新默认分支 SHA 并清理旧 check run / delivery 记录 |
 | `AUTO_MIGRATE` | `true` | 自动检测仍使用 `.github/mergify.yml` 的仓库并创建迁移 PR；设为 `false` 关闭 |
@@ -201,7 +201,7 @@ Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yaml` 时还会�
 启动时自动建表（SQLite 和 PostgreSQL 通用）：
 
 - `deliveries`：webhook delivery ID 去重；
-- `repos`：见过的仓库、owner、name、`installation_id`、默认分支名、默认分支最新 commit SHA、更新时间，以及自动迁移状态/PR 信息/重试时间等 `migration_*` 字段；旧数据库启动时会自动补齐缺失列；
+- `repos`：见过的仓库、owner、name、`installation_id`、默认分支名、默认分支最新 commit SHA、更新时间，以及自动迁移状态/PR 信息/重试时间等 `migration_*` 字段；
 - `jobs`：持久化任务队列（webhook/安装/手动命令/rescan；含 payload、status、attempts、available_at、lease_until、last_error）；HTTP webhook 和 worker 通过它解耦，worker 崩溃或重启后会自动恢复未完成任务；
 - `queue_entries`：PR 入队记录（repo、queue_name、pr_number、enqueued_at）；
 - `repo_configs`：按 `(repo, commit_sha, path)` 缓存的默认分支配置文件内容；
@@ -211,7 +211,9 @@ Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yaml` 时还会�
 
 配置文件按默认分支 commit SHA 缓存：首次遇到仓库时读取一次分支 head 写入 `repos.default_branch_sha`，之后 push 到默认分支会更新该 SHA 并重新获取配置；SHA 不变时直接使用内存/数据库缓存，不重复请求 GitHub Contents API。
 
-SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。PostgreSQL 直接使用 DSN，支持多实例并发；同一仓库的 work 通过 `repo_locks` 数据库租约串行化。
+时间列使用数据库原生时间类型：PostgreSQL 使用 `timestamptz`，SQLite 使用 `datetime`（驱动层统一按 UTC 读写，避免 SQLite 无时区类型带来的比较/排序问题），Go 侧均为 `time.Time`。
+
+SQLite 默认单连接（WAL、busy_timeout），适合单实例部署；默认使用 `data/maintenance-bot.v2.db`，检测到旧默认文件 `data/maintenance-bot.db` 且新文件不存在时首次启动会自动迁移，成功后删除临时文件并保留旧库。显式指定的自定义 SQLite 路径或 PostgreSQL 若仍是旧 schema，启动会直接报错，需要删库重建。PostgreSQL 直接使用 DSN，支持多实例并发；同一仓库的 work 通过 `repo_locks` 数据库租约串行化。
 
 ## 5. 健康检查与日志
 
@@ -243,5 +245,5 @@ SQLite 默认单连接（WAL、busy_timeout），适合单实例部署。Postgre
 - **webhook 返回 401**：`GITHUB_WEBHOOK_SECRET` 与 GitHub App 设置不一致，或代理修改了请求体。
 - **安装后仓库还没被扫描**：确认 `installation` / `installation_repositories` 事件已订阅；Bot 会同步 installation 的仓库列表并触发 rescan。如果事件丢失，收到该仓库的任意订阅事件后也会写入 `repos` 表。
 - **合并总是失败**：检查 App 权限（Pull requests write、Issues write）、仓库分支保护规则、GitHub API 返回错误日志。
-- **SQLite 权限错误**：确保容器/进程对 `DATABASE_URL` 所在目录有写权限（Docker 挂载 `/data` 时使用 `/data/maintenance-bot.db`）。
+- **SQLite 权限错误**：确保容器/进程对 `DATABASE_URL` 所在目录有写权限（Docker 挂载 `/data` 时使用 `/data/maintenance-bot.v2.db`）。
 - **没有收到 webhook**：确认 GitHub App 的 Webhook URL 可从公网访问、已勾选所需事件、App 已安装到对应仓库。

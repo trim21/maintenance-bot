@@ -5,264 +5,244 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/jmoiron/sqlx"
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	_ "github.com/lib/pq"
 	_ "modernc.org/sqlite"
+
+	"github.com/trim21/maintenance-bot/internal/store/ent"
+	"github.com/trim21/maintenance-bot/internal/store/ent/checkrun"
+	"github.com/trim21/maintenance-bot/internal/store/ent/delivery"
+	"github.com/trim21/maintenance-bot/internal/store/ent/queueblock"
+	"github.com/trim21/maintenance-bot/internal/store/ent/queueentry"
+	"github.com/trim21/maintenance-bot/internal/store/ent/repo"
+	"github.com/trim21/maintenance-bot/internal/store/ent/repoconfig"
+	"github.com/trim21/maintenance-bot/internal/store/ent/repolock"
 )
 
 var ErrNotFound = errors.New("not found")
 
+const (
+	defaultDatabasePath  = "data/maintenance-bot.v2.db"
+	legacyDatabaseName   = "maintenance-bot.db"
+	migratedDatabaseName = "maintenance-bot.v2.db"
+)
+
 type Store struct {
-	db     *sqlx.DB
+	client *ent.Client
 	driver string
 }
 
 type Repo struct {
-	FullName               string `db:"repo"`
-	Owner                  string `db:"owner"`
-	Name                   string `db:"name"`
-	InstallationID         int64  `db:"installation_id"`
-	DefaultBranch          string `db:"default_branch"`
-	DefaultBranchSHA       string `db:"default_branch_sha"`
-	UpdatedAt              int64  `db:"updated_at"`
-	MigrationState         string `db:"migration_state"`
-	MigrationPRNumber      int    `db:"migration_pr_number"`
-	MigrationPRURL         string `db:"migration_pr_url"`
-	MigrationBranch        string `db:"migration_branch"`
-	MigrationLegacySHA     string `db:"migration_legacy_sha"`
-	MigrationNextAttemptAt int64  `db:"migration_next_attempt_at"`
-	MigrationCreatedAt     int64  `db:"migration_created_at"`
-	MigrationLastCheckedAt int64  `db:"migration_last_checked_at"`
-	MigrationError         string `db:"migration_error"`
-}
-
-const repoColumns = `repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at,
-	migration_state, migration_pr_number, migration_pr_url, migration_branch, migration_legacy_sha,
-	migration_next_attempt_at, migration_created_at, migration_last_checked_at, migration_error`
-
-type repoColumnDef struct {
-	name string
-	ddl  string
-}
-
-var repoMigrationColumns = []repoColumnDef{
-	{"migration_state", `TEXT NOT NULL DEFAULT ''`},
-	{"migration_pr_number", `BIGINT NOT NULL DEFAULT 0`},
-	{"migration_pr_url", `TEXT NOT NULL DEFAULT ''`},
-	{"migration_branch", `TEXT NOT NULL DEFAULT ''`},
-	{"migration_legacy_sha", `TEXT NOT NULL DEFAULT ''`},
-	{"migration_next_attempt_at", `BIGINT NOT NULL DEFAULT 0`},
-	{"migration_created_at", `BIGINT NOT NULL DEFAULT 0`},
-	{"migration_last_checked_at", `BIGINT NOT NULL DEFAULT 0`},
-	{"migration_error", `TEXT NOT NULL DEFAULT ''`},
+	FullName               string
+	Owner                  string
+	Name                   string
+	InstallationID         int64
+	DefaultBranch          string
+	DefaultBranchSHA       string
+	UpdatedAt              time.Time
+	MigrationState         string
+	MigrationPRNumber      int
+	MigrationPRURL         string
+	MigrationBranch        string
+	MigrationLegacySHA     string
+	MigrationNextAttemptAt time.Time
+	MigrationCreatedAt     time.Time
+	MigrationLastCheckedAt time.Time
+	MigrationError         string
 }
 
 type QueueEntry struct {
-	Repo       string `db:"repo"`
-	QueueName  string `db:"queue_name"`
-	PRNumber   int    `db:"pr_number"`
-	EnqueuedAt int64  `db:"enqueued_at"`
+	Repo       string
+	QueueName  string
+	PRNumber   int
+	EnqueuedAt time.Time
 }
 
 type QueueBlock struct {
-	Repo      string `db:"repo"`
-	PRNumber  int    `db:"pr_number"`
-	HeadSHA   string `db:"head_sha"`
-	Reason    string `db:"reason"`
-	UpdatedAt int64  `db:"updated_at"`
+	Repo      string
+	PRNumber  int
+	HeadSHA   string
+	Reason    string
+	UpdatedAt time.Time
 }
 
 func Open(dsn string) (*Store, error) {
 	if dsn == "" {
-		dsn = "data/maintenance-bot.db"
+		dsn = defaultDatabasePath
 	}
-	driver := "sqlite"
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		driver = "postgres"
-	} else {
-		dsn = strings.TrimPrefix(dsn, "sqlite://")
-		dsn = strings.TrimPrefix(dsn, "file:")
-		if dsn != ":memory:" && !strings.HasPrefix(dsn, "file::memory:") {
-			if dir := filepath.Dir(dsn); dir != "." && dir != "" {
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					return nil, fmt.Errorf("create database directory: %w", err)
-				}
-			}
-			dsn = "file:" + dsn + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+		return openPostgres(dsn)
+	}
+	return openSQLite(dsn)
+}
+
+func openSQLite(dsn string) (*Store, error) {
+	dsn = strings.TrimPrefix(dsn, "sqlite://")
+	dsn = strings.TrimPrefix(dsn, "file:")
+	path, query, _ := strings.Cut(dsn, "?")
+	var connDSN string
+	if path == ":memory:" {
+		params := make([]string, 0, 3)
+		if query != "" {
+			params = append(params, query)
 		}
+		params = append(params, "_fk=1", "_timezone=UTC", "_time_format=sqlite")
+		connDSN = "file::memory:?" + strings.Join(params, "&")
+	} else {
+		switch filepath.Base(path) {
+		case legacyDatabaseName:
+			target := filepath.Join(filepath.Dir(path), migratedDatabaseName)
+			if err := migrateLegacySQLiteIfNeeded(context.Background(), path, target); err != nil {
+				return nil, err
+			}
+			path = target
+		case migratedDatabaseName:
+			legacyPath := filepath.Join(filepath.Dir(path), legacyDatabaseName)
+			if err := migrateLegacySQLiteIfNeeded(context.Background(), legacyPath, path); err != nil {
+				return nil, err
+			}
+		}
+		if dir := filepath.Dir(path); dir != "." && dir != "" {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, fmt.Errorf("create database directory: %w", err)
+			}
+		}
+		connDSN = sqliteDSN(path, query, true)
 	}
 
-	db, err := sqlx.Open(driver, dsn)
+	db, err := sql.Open("sqlite", connDSN)
 	if err != nil {
-		return nil, fmt.Errorf("open %s database: %w", driver, err)
+		return nil, fmt.Errorf("open sqlite database: %w", err)
 	}
-	if driver == "sqlite" {
-		db.SetMaxOpenConns(1)
-	} else {
-		db.SetMaxOpenConns(10)
-	}
-	s := &Store{db: db, driver: driver}
-	if err := s.ensureSchema(context.Background()); err != nil {
-		_ = db.Close()
+	db.SetMaxOpenConns(1)
+	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.SQLite, db)))
+	if err := ensureNotLegacySQLite(context.Background(), db); err != nil {
+		_ = client.Close()
 		return nil, err
 	}
-	return s, nil
+	if err := client.Schema.Create(context.Background()); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("create schema: %w", err)
+	}
+	return &Store{client: client, driver: "sqlite"}, nil
+}
+
+func openPostgres(dsn string) (*Store, error) {
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres database: %w", err)
+	}
+	db.SetMaxOpenConns(10)
+	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	if err := ensureNotLegacyPostgres(context.Background(), db); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	if err := client.Schema.Create(context.Background()); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("create schema: %w", err)
+	}
+	return &Store{client: client, driver: "postgres"}, nil
+}
+
+func sqliteDSN(path, existingQuery string, wal bool) string {
+	q, err := url.ParseQuery(existingQuery)
+	if err != nil {
+		q = url.Values{}
+	}
+	q.Set("_fk", "1")
+	q.Set("_timezone", "UTC")
+	q.Set("_time_format", "sqlite")
+	if wal {
+		q.Add("_pragma", "busy_timeout(5000)")
+		q.Add("_pragma", "journal_mode(WAL)")
+	}
+	return "file:" + path + "?" + q.Encode()
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	return s.client.Close()
 }
 
 func (s *Store) rebind(query string) string {
-	if s.driver == "postgres" {
-		return sqlx.Rebind(sqlx.DOLLAR, query)
+	if s.driver != "postgres" {
+		return query
 	}
-	return query
-}
-
-func (s *Store) ensureSchema(ctx context.Context) error {
-	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS deliveries (
-			delivery_id TEXT PRIMARY KEY,
-			created_at BIGINT NOT NULL
-		)`,
-		`CREATE TABLE IF NOT EXISTS repos (
-			repo TEXT PRIMARY KEY,
-			owner TEXT NOT NULL,
-			name TEXT NOT NULL,
-			installation_id BIGINT NOT NULL,
-			default_branch TEXT NOT NULL,
-			default_branch_sha TEXT NOT NULL DEFAULT '',
-			updated_at BIGINT NOT NULL,
-			migration_state TEXT NOT NULL DEFAULT '',
-			migration_pr_number BIGINT NOT NULL DEFAULT 0,
-			migration_pr_url TEXT NOT NULL DEFAULT '',
-			migration_branch TEXT NOT NULL DEFAULT '',
-			migration_legacy_sha TEXT NOT NULL DEFAULT '',
-			migration_next_attempt_at BIGINT NOT NULL DEFAULT 0,
-			migration_created_at BIGINT NOT NULL DEFAULT 0,
-			migration_last_checked_at BIGINT NOT NULL DEFAULT 0,
-			migration_error TEXT NOT NULL DEFAULT ''
-		)`,
-		`CREATE TABLE IF NOT EXISTS queue_entries (
-			repo TEXT NOT NULL,
-			queue_name TEXT NOT NULL,
-			pr_number BIGINT NOT NULL,
-			enqueued_at BIGINT NOT NULL,
-			PRIMARY KEY (repo, queue_name, pr_number)
-		)`,
-		`CREATE TABLE IF NOT EXISTS repo_configs (
-			repo TEXT NOT NULL,
-			commit_sha TEXT NOT NULL,
-			path TEXT NOT NULL,
-			content TEXT NOT NULL,
-			fetched_at BIGINT NOT NULL,
-			PRIMARY KEY (repo, commit_sha, path)
-		)`,
-		`CREATE TABLE IF NOT EXISTS check_runs (
-			repo TEXT NOT NULL,
-			head_sha TEXT NOT NULL,
-			name TEXT NOT NULL,
-			check_run_id BIGINT NOT NULL,
-			updated_at BIGINT NOT NULL,
-			PRIMARY KEY (repo, head_sha, name)
-		)`,
-		`CREATE TABLE IF NOT EXISTS queue_blocks (
-			repo TEXT NOT NULL,
-			pr_number BIGINT NOT NULL,
-			head_sha TEXT NOT NULL,
-			reason TEXT NOT NULL,
-			updated_at BIGINT NOT NULL,
-			PRIMARY KEY (repo, pr_number)
-		)`,
-		`CREATE TABLE IF NOT EXISTS repo_locks (
-			repo TEXT PRIMARY KEY,
-			owner TEXT NOT NULL,
-			expires_at BIGINT NOT NULL
-		)`,
-		`CREATE TABLE IF NOT EXISTS jobs (
-			id TEXT PRIMARY KEY,
-			kind TEXT NOT NULL,
-			payload TEXT NOT NULL,
-			dedup_key TEXT NOT NULL DEFAULT '',
-			status TEXT NOT NULL,
-			attempts INTEGER NOT NULL DEFAULT 0,
-			available_at BIGINT NOT NULL,
-			lease_until BIGINT NOT NULL DEFAULT 0,
-			locked_by TEXT NOT NULL DEFAULT '',
-			last_error TEXT NOT NULL DEFAULT '',
-			created_at BIGINT NOT NULL,
-			updated_at BIGINT NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS jobs_available_idx ON jobs (status, available_at)`,
-		`CREATE INDEX IF NOT EXISTS jobs_dedup_idx ON jobs (dedup_key, status)`,
-	}
-	for _, stmt := range stmts {
-		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("create schema: %w", err)
-		}
-	}
-	if err := s.ensureRepoMigrationColumns(ctx); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (s *Store) ensureRepoMigrationColumns(ctx context.Context) error {
-	existing := make(map[string]bool)
-	var rows *sql.Rows
-	var err error
-	if s.driver == "postgres" {
-		rows, err = s.db.QueryContext(ctx, `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'repos'`)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `PRAGMA table_info(repos)`)
-	}
-	if err != nil {
-		return fmt.Errorf("inspect repos columns: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var name string
-		if s.driver == "postgres" {
-			if err := rows.Scan(&name); err != nil {
-				return fmt.Errorf("scan repos column: %w", err)
-			}
+	var b strings.Builder
+	n := 1
+	for _, r := range query {
+		if r == '?' {
+			fmt.Fprintf(&b, "$%d", n)
+			n++
 		} else {
-			var cid, notNull, pk int
-			var columnType string
-			var defaultValue sql.NullString
-			if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
-				return fmt.Errorf("scan repos column: %w", err)
-			}
-		}
-		existing[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate repos columns: %w", err)
-	}
-	for _, col := range repoMigrationColumns {
-		if existing[col.name] {
-			continue
-		}
-		if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE repos ADD COLUMN %s %s`, col.name, col.ddl)); err != nil {
-			return fmt.Errorf("add repos column %s: %w", col.name, err)
+			_, _ = b.WriteRune(r)
 		}
 	}
-	return nil
+	return b.String()
+}
+
+func repoFromEnt(e *ent.Repo) Repo {
+	return Repo{
+		FullName:               e.ID,
+		Owner:                  e.Owner,
+		Name:                   e.Name,
+		InstallationID:         e.InstallationID,
+		DefaultBranch:          e.DefaultBranch,
+		DefaultBranchSHA:       e.DefaultBranchSha,
+		UpdatedAt:              e.UpdatedAt,
+		MigrationState:         e.MigrationState,
+		MigrationPRNumber:      e.MigrationPrNumber,
+		MigrationPRURL:         e.MigrationPrURL,
+		MigrationBranch:        e.MigrationBranch,
+		MigrationLegacySHA:     e.MigrationLegacySha,
+		MigrationNextAttemptAt: e.MigrationNextAttemptAt,
+		MigrationCreatedAt:     e.MigrationCreatedAt,
+		MigrationLastCheckedAt: e.MigrationLastCheckedAt,
+		MigrationError:         e.MigrationError,
+	}
+}
+
+func reposFromEnt(entities []*ent.Repo) []Repo {
+	repos := make([]Repo, 0, len(entities))
+	for _, e := range entities {
+		repos = append(repos, repoFromEnt(e))
+	}
+	return repos
+}
+
+func queueEntryFromEnt(e *ent.QueueEntry) QueueEntry {
+	return QueueEntry{
+		Repo:       e.Repo,
+		QueueName:  e.QueueName,
+		PRNumber:   e.PrNumber,
+		EnqueuedAt: e.EnqueuedAt,
+	}
+}
+
+func queueBlockFromEnt(e *ent.QueueBlock) QueueBlock {
+	return QueueBlock{
+		Repo:      e.Repo,
+		PRNumber:  e.PrNumber,
+		HeadSHA:   e.HeadSha,
+		Reason:    e.Reason,
+		UpdatedAt: e.UpdatedAt,
+	}
 }
 
 func (s *Store) MarkDelivery(ctx context.Context, id string) (bool, error) {
 	if id == "" {
 		return true, nil
 	}
-	res, err := s.db.ExecContext(ctx, s.rebind(
-		`INSERT INTO deliveries (delivery_id, created_at) VALUES (?, ?) ON CONFLICT (delivery_id) DO NOTHING`,
-	), id, time.Now().Unix())
+	res, err := s.client.ExecContext(ctx, s.rebind(
+		`INSERT INTO deliveries (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING`,
+	), id, time.Now())
 	if err != nil {
 		return false, fmt.Errorf("insert delivery: %w", err)
 	}
@@ -274,30 +254,46 @@ func (s *Store) MarkDelivery(ctx context.Context, id string) (bool, error) {
 }
 
 func (s *Store) CleanupDeliveries(ctx context.Context, olderThan time.Duration) error {
-	cutoff := time.Now().Add(-olderThan).Unix()
-	_, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM deliveries WHERE created_at < ?`), cutoff)
-	return err
+	cutoff := time.Now().Add(-olderThan)
+	if _, err := s.client.Delivery.Delete().Where(delivery.CreatedAtLT(cutoff)).Exec(ctx); err != nil {
+		return fmt.Errorf("cleanup deliveries: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) UpsertRepo(ctx context.Context, r Repo) error {
+	return upsertRepo(ctx, s.client.Repo, r)
+}
+
+func upsertRepo(ctx context.Context, c *ent.RepoClient, r Repo) error {
 	if r.FullName == "" || r.Owner == "" || r.Name == "" {
 		return fmt.Errorf("invalid repo %+v", r)
 	}
 	if r.DefaultBranch == "" {
 		r.DefaultBranch = "master"
 	}
-	r.UpdatedAt = time.Now().Unix()
-	_, err := s.db.ExecContext(ctx, s.rebind(
-		`INSERT INTO repos (repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT (repo) DO UPDATE SET
-		   owner = excluded.owner,
-		   name = excluded.name,
-		   installation_id = excluded.installation_id,
-		   default_branch = excluded.default_branch,
-		   default_branch_sha = CASE WHEN excluded.default_branch_sha <> '' THEN excluded.default_branch_sha ELSE default_branch_sha END,
-		   updated_at = excluded.updated_at`,
-	), r.FullName, r.Owner, r.Name, r.InstallationID, r.DefaultBranch, r.DefaultBranchSHA, r.UpdatedAt)
+	r.UpdatedAt = time.Now()
+	err := c.Create().
+		SetID(r.FullName).
+		SetOwner(r.Owner).
+		SetName(r.Name).
+		SetInstallationID(r.InstallationID).
+		SetDefaultBranch(r.DefaultBranch).
+		SetDefaultBranchSha(r.DefaultBranchSHA).
+		SetUpdatedAt(r.UpdatedAt).
+		SetMigrationNextAttemptAt(time.Time{}).
+		SetMigrationCreatedAt(time.Time{}).
+		SetMigrationLastCheckedAt(time.Time{}).
+		OnConflictColumns(repo.FieldID).
+		Update(func(u *ent.RepoUpsert) {
+			u.UpdateOwner()
+			u.UpdateName()
+			u.UpdateInstallationID()
+			u.UpdateDefaultBranch()
+			u.Set(repo.FieldDefaultBranchSha, entsql.Expr("CASE WHEN excluded.default_branch_sha <> '' THEN excluded.default_branch_sha ELSE default_branch_sha END"))
+			u.UpdateUpdatedAt()
+		}).
+		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("upsert repo: %w", err)
 	}
@@ -305,162 +301,173 @@ func (s *Store) UpsertRepo(ctx context.Context, r Repo) error {
 }
 
 func (s *Store) UpdateRepoDefaultBranchSHA(ctx context.Context, fullName, sha string) error {
-	_, err := s.db.ExecContext(ctx, s.rebind(
-		`UPDATE repos SET default_branch_sha = ?, updated_at = ? WHERE repo = ?`,
-	), sha, time.Now().Unix(), fullName)
-	if err != nil {
+	if _, err := s.client.Repo.Update().
+		Where(repo.IDEQ(fullName)).
+		SetDefaultBranchSha(sha).
+		SetUpdatedAt(time.Now()).
+		Save(ctx); err != nil {
 		return fmt.Errorf("update repo default branch sha: %w", err)
 	}
 	return nil
 }
 
 func (s *Store) GetRepo(ctx context.Context, fullName string) (*Repo, error) {
-	var r Repo
-	err := s.db.GetContext(ctx, &r, s.rebind(
-		`SELECT `+repoColumns+` FROM repos WHERE repo = ?`,
-	), fullName)
-	if errors.Is(err, sql.ErrNoRows) {
+	e, err := s.client.Repo.Query().Where(repo.IDEQ(fullName)).Only(ctx)
+	if ent.IsNotFound(err) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get repo: %w", err)
 	}
+	r := repoFromEnt(e)
 	return &r, nil
 }
 
 func (s *Store) ListRepos(ctx context.Context) ([]Repo, error) {
-	var repos []Repo
-	err := s.db.SelectContext(ctx, &repos, `SELECT `+repoColumns+` FROM repos`)
+	entities, err := s.client.Repo.Query().All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list repos: %w", err)
 	}
-	return repos, nil
+	return reposFromEnt(entities), nil
 }
 
-func (s *Store) ListIdleRepos(ctx context.Context, cutoff int64) ([]Repo, error) {
-	var repos []Repo
-	err := s.db.SelectContext(ctx, &repos, s.rebind(
-		`SELECT `+repoColumns+` FROM repos WHERE updated_at <= ?`,
-	), cutoff)
+func (s *Store) ListIdleRepos(ctx context.Context, cutoff time.Time) ([]Repo, error) {
+	entities, err := s.client.Repo.Query().Where(repo.UpdatedAtLTE(cutoff)).All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list idle repos: %w", err)
 	}
-	return repos, nil
+	return reposFromEnt(entities), nil
 }
 
 func (s *Store) UpdateRepoMigration(ctx context.Context, r Repo) error {
-	_, err := s.db.ExecContext(ctx, s.rebind(
-		`UPDATE repos SET
-		   migration_state = ?, migration_pr_number = ?, migration_pr_url = ?, migration_branch = ?,
-		   migration_legacy_sha = ?, migration_next_attempt_at = ?, migration_created_at = ?,
-		   migration_last_checked_at = ?, migration_error = ?
-		 WHERE repo = ?`,
-	), r.MigrationState, r.MigrationPRNumber, r.MigrationPRURL, r.MigrationBranch,
-		r.MigrationLegacySHA, r.MigrationNextAttemptAt, r.MigrationCreatedAt,
-		r.MigrationLastCheckedAt, r.MigrationError, r.FullName)
-	if err != nil {
+	if _, err := s.client.Repo.Update().
+		Where(repo.IDEQ(r.FullName)).
+		SetMigrationState(r.MigrationState).
+		SetMigrationPrNumber(r.MigrationPRNumber).
+		SetMigrationPrURL(r.MigrationPRURL).
+		SetMigrationBranch(r.MigrationBranch).
+		SetMigrationLegacySha(r.MigrationLegacySHA).
+		SetMigrationNextAttemptAt(r.MigrationNextAttemptAt).
+		SetMigrationCreatedAt(r.MigrationCreatedAt).
+		SetMigrationLastCheckedAt(r.MigrationLastCheckedAt).
+		SetMigrationError(r.MigrationError).
+		Save(ctx); err != nil {
 		return fmt.Errorf("update repo migration: %w", err)
 	}
 	return nil
 }
 
 func (s *Store) ListReposForMigrationCreate(ctx context.Context) ([]Repo, error) {
-	var repos []Repo
-	err := s.db.SelectContext(ctx, &repos, `SELECT `+repoColumns+` FROM repos
-		 WHERE migration_state IN ('', 'not_created', 'creating')
-		 ORDER BY repo`)
+	entities, err := s.client.Repo.Query().
+		Where(repo.MigrationStateIn("", "not_created", "creating")).
+		Order(repo.ByID()).
+		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list repos for migration create: %w", err)
 	}
-	return repos, nil
+	return reposFromEnt(entities), nil
 }
 
-func (s *Store) ListReposDueForMigrationCheck(ctx context.Context, now int64, limit int) ([]Repo, error) {
+func (s *Store) ListReposDueForMigrationCheck(ctx context.Context, now time.Time, limit int) ([]Repo, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-	var repos []Repo
-	err := s.db.SelectContext(ctx, &repos, s.rebind(
-		`SELECT `+repoColumns+` FROM repos
-		 WHERE migration_state = 'open' AND migration_next_attempt_at <= ?
-		 ORDER BY migration_next_attempt_at, repo LIMIT ?`,
-	), now, limit)
+	entities, err := s.client.Repo.Query().
+		Where(repo.MigrationStateEQ("open"), repo.MigrationNextAttemptAtLTE(now)).
+		Order(repo.ByMigrationNextAttemptAt(), repo.ByID()).
+		Limit(limit).
+		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list repos due for migration check: %w", err)
 	}
-	return repos, nil
+	return reposFromEnt(entities), nil
 }
 
-func (s *Store) LatestMigrationCreatedAt(ctx context.Context) (int64, error) {
-	var latest int64
-	err := s.db.GetContext(ctx, &latest, `SELECT COALESCE(MAX(migration_created_at), 0) FROM repos`)
-	if err != nil {
-		return 0, fmt.Errorf("latest migration created at: %w", err)
+func (s *Store) LatestMigrationCreatedAt(ctx context.Context) (time.Time, error) {
+	e, err := s.client.Repo.Query().
+		Order(repo.ByMigrationCreatedAt(entsql.OrderDesc())).
+		First(ctx)
+	if ent.IsNotFound(err) {
+		return time.Time{}, nil
 	}
-	return latest, nil
+	if err != nil {
+		return time.Time{}, fmt.Errorf("latest migration created at: %w", err)
+	}
+	return e.MigrationCreatedAt, nil
 }
 
 func (s *Store) TouchRepo(ctx context.Context, fullName string) error {
-	if _, err := s.db.ExecContext(ctx, s.rebind(
-		`UPDATE repos SET updated_at = ? WHERE repo = ?`,
-	), time.Now().Unix(), fullName); err != nil {
+	if _, err := s.client.Repo.Update().
+		Where(repo.IDEQ(fullName)).
+		SetUpdatedAt(time.Now()).
+		Save(ctx); err != nil {
 		return fmt.Errorf("touch repo: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) GetQueueBlock(ctx context.Context, repo string, pr int) (*QueueBlock, bool, error) {
-	var block QueueBlock
-	err := s.db.GetContext(ctx, &block, s.rebind(
-		`SELECT repo, pr_number, head_sha, reason, updated_at FROM queue_blocks WHERE repo = ? AND pr_number = ?`,
-	), repo, pr)
-	if errors.Is(err, sql.ErrNoRows) {
+func (s *Store) GetQueueBlock(ctx context.Context, repoName string, pr int) (*QueueBlock, bool, error) {
+	e, err := s.client.QueueBlock.Query().
+		Where(queueblock.RepoEQ(repoName), queueblock.PrNumberEQ(pr)).
+		Only(ctx)
+	if ent.IsNotFound(err) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("get queue block: %w", err)
 	}
+	block := queueBlockFromEnt(e)
 	return &block, true, nil
 }
 
-func (s *Store) SetQueueBlock(ctx context.Context, repo string, pr int, headSHA, reason string) error {
-	_, err := s.db.ExecContext(ctx, s.rebind(
-		`INSERT INTO queue_blocks (repo, pr_number, head_sha, reason, updated_at)
-		 VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT (repo, pr_number) DO UPDATE SET
-		   head_sha = excluded.head_sha,
-		   reason = excluded.reason,
-		   updated_at = excluded.updated_at`,
-	), repo, pr, headSHA, reason, time.Now().Unix())
+func (s *Store) SetQueueBlock(ctx context.Context, repoName string, pr int, headSHA, reason string) error {
+	now := time.Now()
+	err := s.client.QueueBlock.Create().
+		SetRepo(repoName).
+		SetPrNumber(pr).
+		SetHeadSha(headSHA).
+		SetReason(reason).
+		SetUpdatedAt(now).
+		OnConflictColumns(queueblock.FieldRepo, queueblock.FieldPrNumber).
+		Update(func(u *ent.QueueBlockUpsert) {
+			u.SetHeadSha(headSHA)
+			u.SetReason(reason)
+			u.SetUpdatedAt(now)
+		}).
+		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("set queue block: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) ClearQueueBlock(ctx context.Context, repo string, pr int) error {
-	if _, err := s.db.ExecContext(ctx, s.rebind(
-		`DELETE FROM queue_blocks WHERE repo = ? AND pr_number = ?`,
-	), repo, pr); err != nil {
+func (s *Store) ClearQueueBlock(ctx context.Context, repoName string, pr int) error {
+	if _, err := s.client.QueueBlock.Delete().
+		Where(queueblock.RepoEQ(repoName), queueblock.PrNumberEQ(pr)).
+		Exec(ctx); err != nil {
 		return fmt.Errorf("clear queue block: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) AcquireRepoLock(ctx context.Context, repo, owner string, ttl time.Duration) (bool, error) {
+func (s *Store) AcquireRepoLock(ctx context.Context, repoName, owner string, ttl time.Duration) (bool, error) {
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
 	now := time.Now()
-	if _, err := s.db.ExecContext(ctx, s.rebind(
-		`DELETE FROM repo_locks WHERE repo = ? AND expires_at <= ?`,
-	), repo, now.Unix()); err != nil {
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin acquire repo lock tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.RepoLock.Delete().
+		Where(repolock.IDEQ(repoName), repolock.ExpiresAtLTE(now)).
+		Exec(ctx); err != nil {
 		return false, fmt.Errorf("delete expired repo lock: %w", err)
 	}
-	res, err := s.db.ExecContext(ctx, s.rebind(
-		`INSERT INTO repo_locks (repo, owner, expires_at) VALUES (?, ?, ?)
-		 ON CONFLICT (repo) DO NOTHING`,
-	), repo, owner, now.Add(ttl).Unix())
+	res, err := tx.ExecContext(ctx, s.rebind(
+		`INSERT INTO repo_locks (id, owner, expires_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+	), repoName, owner, now.Add(ttl))
 	if err != nil {
 		return false, fmt.Errorf("acquire repo lock: %w", err)
 	}
@@ -468,26 +475,29 @@ func (s *Store) AcquireRepoLock(ctx context.Context, repo, owner string, ttl tim
 	if err != nil {
 		return false, err
 	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit acquire repo lock: %w", err)
+	}
 	return n > 0, nil
 }
 
-func (s *Store) ReleaseRepoLock(ctx context.Context, repo, owner string) error {
-	if _, err := s.db.ExecContext(ctx, s.rebind(
-		`DELETE FROM repo_locks WHERE repo = ? AND owner = ?`,
-	), repo, owner); err != nil {
+func (s *Store) ReleaseRepoLock(ctx context.Context, repoName, owner string) error {
+	if _, err := s.client.RepoLock.Delete().
+		Where(repolock.IDEQ(repoName), repolock.OwnerEQ(owner)).
+		Exec(ctx); err != nil {
 		return fmt.Errorf("release repo lock: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) Enqueue(ctx context.Context, repo, queue string, pr int, at time.Time) (bool, error) {
+func (s *Store) Enqueue(ctx context.Context, repoName, queue string, pr int, at time.Time) (bool, error) {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	res, err := s.db.ExecContext(ctx, s.rebind(
+	res, err := s.client.ExecContext(ctx, s.rebind(
 		`INSERT INTO queue_entries (repo, queue_name, pr_number, enqueued_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT (repo, queue_name, pr_number) DO NOTHING`,
-	), repo, queue, pr, at.UnixNano())
+	), repoName, queue, pr, at)
 	if err != nil {
 		return false, fmt.Errorf("enqueue: %w", err)
 	}
@@ -498,40 +508,41 @@ func (s *Store) Enqueue(ctx context.Context, repo, queue string, pr int, at time
 	return n > 0, nil
 }
 
-func (s *Store) Dequeue(ctx context.Context, repo, queue string, pr int) error {
-	_, err := s.db.ExecContext(ctx, s.rebind(
-		`DELETE FROM queue_entries WHERE repo = ? AND queue_name = ? AND pr_number = ?`,
-	), repo, queue, pr)
-	if err != nil {
+func (s *Store) Dequeue(ctx context.Context, repoName, queue string, pr int) error {
+	if _, err := s.client.QueueEntry.Delete().
+		Where(queueentry.RepoEQ(repoName), queueentry.QueueNameEQ(queue), queueentry.PrNumberEQ(pr)).
+		Exec(ctx); err != nil {
 		return fmt.Errorf("dequeue: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) RemovePR(ctx context.Context, repo string, pr int) error {
-	_, err := s.db.ExecContext(ctx, s.rebind(
-		`DELETE FROM queue_entries WHERE repo = ? AND pr_number = ?`,
-	), repo, pr)
-	if err != nil {
+func (s *Store) RemovePR(ctx context.Context, repoName string, pr int) error {
+	if _, err := s.client.QueueEntry.Delete().
+		Where(queueentry.RepoEQ(repoName), queueentry.PrNumberEQ(pr)).
+		Exec(ctx); err != nil {
 		return fmt.Errorf("remove PR from queues: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) ListPRQueueEntries(ctx context.Context, repo string, pr int) ([]QueueEntry, error) {
-	var entries []QueueEntry
-	err := s.db.SelectContext(ctx, &entries, s.rebind(
-		`SELECT repo, queue_name, pr_number, enqueued_at FROM queue_entries
-		 WHERE repo = ? AND pr_number = ? ORDER BY queue_name`,
-	), repo, pr)
+func (s *Store) ListPRQueueEntries(ctx context.Context, repoName string, pr int) ([]QueueEntry, error) {
+	entities, err := s.client.QueueEntry.Query().
+		Where(queueentry.RepoEQ(repoName), queueentry.PrNumberEQ(pr)).
+		Order(queueentry.ByQueueName()).
+		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list PR queue entries: %w", err)
+	}
+	entries := make([]QueueEntry, 0, len(entities))
+	for _, e := range entities {
+		entries = append(entries, queueEntryFromEnt(e))
 	}
 	return entries, nil
 }
 
 func (s *Store) DeleteRepos(ctx context.Context, fullNames []string) error {
-	tx, err := s.db.BeginTxx(ctx, nil)
+	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin delete repos tx: %w", err)
 	}
@@ -540,12 +551,22 @@ func (s *Store) DeleteRepos(ctx context.Context, fullNames []string) error {
 		if fullName == "" {
 			continue
 		}
-		for _, table := range []string{"queue_entries", "queue_blocks", "repo_configs", "check_runs", "repo_locks"} {
-			if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM "+table+" WHERE repo = ?"), fullName); err != nil {
-				return fmt.Errorf("delete %s rows for %s: %w", table, fullName, err)
-			}
+		if _, err := tx.QueueEntry.Delete().Where(queueentry.RepoEQ(fullName)).Exec(ctx); err != nil {
+			return fmt.Errorf("delete queue_entries rows for %s: %w", fullName, err)
 		}
-		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM repos WHERE repo = ?"), fullName); err != nil {
+		if _, err := tx.QueueBlock.Delete().Where(queueblock.RepoEQ(fullName)).Exec(ctx); err != nil {
+			return fmt.Errorf("delete queue_blocks rows for %s: %w", fullName, err)
+		}
+		if _, err := tx.RepoConfig.Delete().Where(repoconfig.RepoEQ(fullName)).Exec(ctx); err != nil {
+			return fmt.Errorf("delete repo_configs rows for %s: %w", fullName, err)
+		}
+		if _, err := tx.CheckRun.Delete().Where(checkrun.RepoEQ(fullName)).Exec(ctx); err != nil {
+			return fmt.Errorf("delete check_runs rows for %s: %w", fullName, err)
+		}
+		if _, err := tx.RepoLock.Delete().Where(repolock.IDEQ(fullName)).Exec(ctx); err != nil {
+			return fmt.Errorf("delete repo_locks rows for %s: %w", fullName, err)
+		}
+		if _, err := tx.Repo.Delete().Where(repo.IDEQ(fullName)).Exec(ctx); err != nil {
 			return fmt.Errorf("delete repo %s: %w", fullName, err)
 		}
 	}
@@ -556,100 +577,131 @@ func (s *Store) DeleteRepos(ctx context.Context, fullNames []string) error {
 }
 
 func (s *Store) DeleteReposByInstallation(ctx context.Context, installationID int64) error {
-	var names []string
-	if err := s.db.SelectContext(ctx, &names, s.rebind("SELECT repo FROM repos WHERE installation_id = ?"), installationID); err != nil {
+	entities, err := s.client.Repo.Query().Where(repo.InstallationIDEQ(installationID)).All(ctx)
+	if err != nil {
 		return fmt.Errorf("list repos for installation %d: %w", installationID, err)
+	}
+	names := make([]string, 0, len(entities))
+	for _, e := range entities {
+		names = append(names, e.ID)
 	}
 	return s.DeleteRepos(ctx, names)
 }
 
-func (s *Store) GetCheckRunID(ctx context.Context, repo, headSHA, name string) (int64, bool, error) {
-	var id int64
-	err := s.db.GetContext(ctx, &id, s.rebind(
-		`SELECT check_run_id FROM check_runs WHERE repo = ? AND head_sha = ? AND name = ?`,
-	), repo, headSHA, name)
-	if errors.Is(err, sql.ErrNoRows) {
+func (s *Store) GetCheckRunID(ctx context.Context, repoName, headSHA, name string) (int64, bool, error) {
+	e, err := s.client.CheckRun.Query().
+		Where(checkrun.RepoEQ(repoName), checkrun.HeadShaEQ(headSHA), checkrun.NameEQ(name)).
+		Only(ctx)
+	if ent.IsNotFound(err) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("get check run id: %w", err)
 	}
-	return id, true, nil
+	return e.CheckRunID, true, nil
 }
 
 func (s *Store) CleanupCheckRuns(ctx context.Context, olderThan time.Duration) error {
-	cutoff := time.Now().Add(-olderThan).Unix()
-	if _, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM check_runs WHERE updated_at < ?`), cutoff); err != nil {
+	cutoff := time.Now().Add(-olderThan)
+	if _, err := s.client.CheckRun.Delete().Where(checkrun.UpdatedAtLT(cutoff)).Exec(ctx); err != nil {
 		return fmt.Errorf("cleanup check runs: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) SaveCheckRunID(ctx context.Context, repo, headSHA, name string, id int64) error {
-	_, err := s.db.ExecContext(ctx, s.rebind(
-		`INSERT INTO check_runs (repo, head_sha, name, check_run_id, updated_at) VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT (repo, head_sha, name) DO UPDATE SET check_run_id = excluded.check_run_id, updated_at = excluded.updated_at`,
-	), repo, headSHA, name, id, time.Now().Unix())
+func (s *Store) SaveCheckRunID(ctx context.Context, repoName, headSHA, name string, id int64) error {
+	now := time.Now()
+	err := s.client.CheckRun.Create().
+		SetRepo(repoName).
+		SetHeadSha(headSHA).
+		SetName(name).
+		SetCheckRunID(id).
+		SetUpdatedAt(now).
+		OnConflictColumns(checkrun.FieldRepo, checkrun.FieldHeadSha, checkrun.FieldName).
+		Update(func(u *ent.CheckRunUpsert) {
+			u.SetCheckRunID(id)
+			u.SetUpdatedAt(now)
+		}).
+		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("save check run id: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) ListQueueEntries(ctx context.Context, repo, queue string) ([]QueueEntry, error) {
-	var entries []QueueEntry
-	err := s.db.SelectContext(ctx, &entries, s.rebind(
-		`SELECT repo, queue_name, pr_number, enqueued_at FROM queue_entries
-		 WHERE repo = ? AND queue_name = ? ORDER BY enqueued_at ASC, pr_number ASC`,
-	), repo, queue)
+func (s *Store) ListQueueEntries(ctx context.Context, repoName, queue string) ([]QueueEntry, error) {
+	entities, err := s.client.QueueEntry.Query().
+		Where(queueentry.RepoEQ(repoName), queueentry.QueueNameEQ(queue)).
+		Order(queueentry.ByEnqueuedAt(), queueentry.ByPrNumber()).
+		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list queue entries: %w", err)
+	}
+	entries := make([]QueueEntry, 0, len(entities))
+	for _, e := range entities {
+		entries = append(entries, queueEntryFromEnt(e))
 	}
 	return entries, nil
 }
 
-func (s *Store) ListQueueNames(ctx context.Context, repo string) ([]string, error) {
-	var names []string
-	err := s.db.SelectContext(ctx, &names, s.rebind(
-		`SELECT DISTINCT queue_name FROM queue_entries WHERE repo = ? ORDER BY queue_name`,
-	), repo)
+func (s *Store) ListQueueNames(ctx context.Context, repoName string) ([]string, error) {
+	entities, err := s.client.QueueEntry.Query().
+		Where(queueentry.RepoEQ(repoName)).
+		Order(queueentry.ByQueueName()).
+		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list queue names: %w", err)
+	}
+	names := make([]string, 0)
+	seen := make(map[string]struct{})
+	for _, e := range entities {
+		if _, ok := seen[e.QueueName]; ok {
+			continue
+		}
+		seen[e.QueueName] = struct{}{}
+		names = append(names, e.QueueName)
 	}
 	return names, nil
 }
 
-func (s *Store) GetConfigCache(ctx context.Context, repo, sha, path string) (string, bool, error) {
-	var content string
-	err := s.db.GetContext(ctx, &content, s.rebind(
-		`SELECT content FROM repo_configs WHERE repo = ? AND commit_sha = ? AND path = ?`,
-	), repo, sha, path)
-	if errors.Is(err, sql.ErrNoRows) {
+func (s *Store) GetConfigCache(ctx context.Context, repoName, sha, path string) (string, bool, error) {
+	e, err := s.client.RepoConfig.Query().
+		Where(repoconfig.RepoEQ(repoName), repoconfig.CommitShaEQ(sha), repoconfig.PathEQ(path)).
+		Only(ctx)
+	if ent.IsNotFound(err) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("get config cache: %w", err)
 	}
-	return content, true, nil
+	return e.Content, true, nil
 }
 
-func (s *Store) PutConfigCache(ctx context.Context, repo, sha, path, content string) error {
-	tx, err := s.db.BeginTxx(ctx, nil)
+func (s *Store) PutConfigCache(ctx context.Context, repoName, sha, path, content string) error {
+	now := time.Now()
+	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return fmt.Errorf("begin config cache tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, s.rebind(
-		`INSERT INTO repo_configs (repo, commit_sha, path, content, fetched_at) VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT (repo, commit_sha, path) DO UPDATE SET content = excluded.content, fetched_at = excluded.fetched_at`,
-	), repo, sha, path, content, time.Now().Unix())
+	err = tx.RepoConfig.Create().
+		SetRepo(repoName).
+		SetCommitSha(sha).
+		SetPath(path).
+		SetContent(content).
+		SetFetchedAt(now).
+		OnConflictColumns(repoconfig.FieldRepo, repoconfig.FieldCommitSha, repoconfig.FieldPath).
+		Update(func(u *ent.RepoConfigUpsert) {
+			u.SetContent(content)
+			u.SetFetchedAt(now)
+		}).
+		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("put config cache: %w", err)
 	}
-	_, err = tx.ExecContext(ctx, s.rebind(
-		`DELETE FROM repo_configs WHERE repo = ? AND path = ? AND commit_sha <> ?`,
-	), repo, path, sha)
-	if err != nil {
+	if _, err := tx.RepoConfig.Delete().
+		Where(repoconfig.RepoEQ(repoName), repoconfig.PathEQ(path), repoconfig.CommitShaNEQ(sha)).
+		Exec(ctx); err != nil {
 		return fmt.Errorf("prune config cache: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
