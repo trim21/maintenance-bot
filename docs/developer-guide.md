@@ -56,9 +56,9 @@ internal/
    - 忽略非订阅事件和非默认分支 push；
    - 在一个数据库事务中通过 `AcceptWebhook` 原子完成：写入 `X-GitHub-Delivery` 到 `deliveries` 去重、`repos` upsert、插入 `jobs` 行；只有事务 commit 成功后才返回 200，失败返回 500 让 GitHub 重试；
    - `installation` / `installation_repositories` 事件入队安装同步/清理任务：`created`/新增仓库调用 `Apps.ListRepos` 同步 `repos` 并对其入队 rescan，`deleted`/移除仓库删除对应仓库及队列/配置缓存/check run 记录；
-   - `issue_comment` 事件解析 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue`，只接受 `OWNER` / `MEMBER` / `COLLABORATOR` 且忽略 Bot 用户；`refresh` 以评论所在 PR 为 focus 入队 rescan，`dequeue` / `requeue` 分别入队 `DequeuePR` / `RequeuePR` 任务；
-   - 其他事件写 `repos` upsert 并插入 `jobs`：PR 相关事件附带 `FocusPR`（只扫描该 PR），`pull_request synchronize` 额外附带 `NewCommitPR`，push 到默认分支附带 `InvalidateConfig`；`check_run` 只处理 `completed` 动作；
-   - 纯 rescan job 使用 `repo#rescan` 作为 dedup key，并通过回调合并 payload：已有 pending job 时合并到 `payload`，已有 running job 时合并到 `pending_payload`，不创建重复 job；不同 PR 的事件合并后退化为全仓库扫描。`dequeue`/`requeue`/installation 等 job 不做合并。
+   - `issue_comment` 事件解析 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue`，只接受 `OWNER` / `MEMBER` / `COLLABORATOR` 且忽略 Bot 用户；`refresh` 只以评论所在 PR 为扫描目标入队 rescan，`dequeue` / `requeue` 分别入队 `DequeuePR` / `RequeuePR` 任务；
+   - 其他事件写 `repos` upsert 并插入 `jobs`：PR 相关事件只附带目标 PR（`pull_request synchronize` 额外标记新 commit），`status` 和无关联 PR 的 `check_run` 附带 commit SHA 目标（worker 再解析成关联 open PR），push 到默认分支附带 `InvalidateConfig` 和 `PreviousDefaultBranchSHA`；`check_run` 只处理 `completed` 动作；任何事件都不会隐式转成全仓库扫描；
+   - 纯 rescan job 使用 `repo#rescan` 作为 dedup key，并通过回调合并 payload：已有 pending job 时合并到 `payload`，已有 running job 时合并到 `pending_payload`，不创建重复 job；不同 PR/SHA 事件按目标并集合并并各自保留最早发现时间，不会退化为全仓库扫描；全量重扫只有显式的 `FullRescan` job（空闲定时扫描、installation 初始化、CLI 不带 `--pr`）或 push 修改配置文件时才会触发。`dequeue`/`requeue`/installation 等 job 不做合并。
 
 2. **持久化 worker**（`worker.go`）
    - worker 从 `jobs` 表用原子 claim 领取任务，status 为 `running`，lease 2 分钟并定期续租；任务成功时若存在 `pending_payload` 则把补扫 payload 提升为 `payload`、重置为 pending（attempts=0、清空 lease/last_error、立即可用），否则删除记录；失败把 status 重置为 `pending`、记录 `last_error` 并按指数退避设置 `available_at`（15 秒起，最大 30 分钟）；
@@ -70,8 +70,8 @@ internal/
 3. **仓库级 Rescan**（`engine.go`）
    - 获取该仓库 installation 的 REST/GraphQL client；
    - 读取并缓存 `.github/maintenance-bot.yaml`：按仓库默认分支 commit SHA 缓存（内存 + `repo_configs` 表），push 到默认分支会更新 `repos.default_branch_sha` 并使缓存失效；SHA 不变时不会重复请求 Contents API；临时请求错误（如 GitHub 502）不会写入缓存，后续 job 重试会重新请求；
-   - 若事件带 `FocusPR`，只处理该 PR（并清除该 PR 的旧 failed block），然后继续处理队列；否则列出所有 open PR（按 PR 号升序）全量处理；
-   - 队列扫描不请求全仓库 PR 列表；全量扫描中每个 PR 使用按扫描顺序递增的 `enqueued_at` 写入 `queue_entries`（同一批次内先扫描的 PR 先入队，重启后队列顺序仍来自数据库）；入队时间来自持久化 job 的发现时间，重放不会因为执行延迟而改变发现顺序；
+   - 若 job 带目标 PR，只处理这些 PR（并清除这些 PR 的旧 failed block）；带 commit SHA 目标时先通过 `commits/{sha}/pulls` 解析关联的 open PR，解析不到则忽略；只有显式 `FullRescan` 才列出所有 open PR（按 PR 号升序）全量处理；push 到默认分支时比较新旧 SHA 的配置文件内容，未变化则只处理队列、变化才升级为全量重扫；
+   - 队列扫描不请求全仓库 PR 列表；全量扫描中每个 PR 使用按扫描顺序递增的 `enqueued_at` 写入 `queue_entries`（同一批次内先扫描的 PR 先入队，重启后队列顺序仍来自数据库）；入队时间来自持久化 job 的发现时间，重放不会因为执行延迟而改变发现顺序；多个目标事件合并时各自保留自己的发现时间；
    - PR 级/队首级错误不再被吞掉：错误返回给 job worker 触发重试；临时 GitHub 错误（5xx/429/408/网络超时）重试，永久错误出队并记录原因；
    - 逐个执行 `processPR(..., runQueues=false)`：
      - 重新拉取 PR 最新状态；
@@ -84,13 +84,13 @@ internal/
      - 执行 label action；
      - draft、配置非法或 ruleset 要求不满足时阻止入队/合并（已入队的会移除并更新 `Merge Queue` check）；否则入队 queue 或直接 merge，并更新 `Merge Queue` check 状态；
      - 若 `queue_blocks` 存在同一 head SHA 的失败记录，则跳过自动重新入队并在 `Merge Queue` check 显示 `Blocked`，直到新 commit、该 PR 的事件或手动 `requeue`；
-   - PR 相关事件只评估目标 PR，仓库级事件/空闲扫描会评估所有 open PR；评估完后统一执行 `processQueues`，确保符合条件的 PR 已入队再处理队头。
+   - PR/状态/检查事件只评估目标 PR，空闲扫描/installation 初始化（以及 push 修改配置时的升级）才会评估所有 open PR；评估完后统一执行 `processQueues`，确保符合条件的 PR 已入队再处理队头。
 
 4. **定时扫描与 push**
    - `RunScanner` 每分钟查询 `repos` 中 `updated_at <= now - SCAN_INTERVAL`（默认 2 小时）的空闲仓库，enqueue 带 `RefreshDefaultBranch` 的 rescan；webhook 事件会保证仓库 `updated_at` 刷新，活跃仓库由事件即时触发扫描，只有空闲仓库才走定时兜底；`Rescan` 开始时刷新 `updated_at`，避免空闲仓库被每分钟重复入队；
    - job 执行前先通过 `GetBranch` 刷新默认分支 head SHA（变化时使配置缓存失效），保证时间类条件（如 `created-at > 48h ago`）和错过 webhook 的配置更新也会被扫描到；
    - 定时扫描同时调用 `CleanupDeliveries`（24 小时）和 `CleanupCheckRuns`（7 天）清理旧记录；
-   - push 到默认分支也会失效配置缓存并触发 rescan；
+   - push 到默认分支会更新默认分支 SHA 并失效配置缓存；只有 `.github/maintenance-bot.yaml` 内容变化才全量重扫，只改代码时仅处理 merge queue；
    - `installation` / `installation_repositories` 事件用于安装/卸载或仓库增删时的同步与清理。
 
 ## CLI 模式

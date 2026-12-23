@@ -181,12 +181,11 @@ func (s *Server) runClaimedJob(workerID string, record *store.Job) {
 	}
 }
 
-func (s *Server) enqueueRepoJob(ctx context.Context, repo store.Repo, focusPR, newCommitPR int, refreshDefaultBranch bool) error {
+func (s *Server) enqueueFullRescan(ctx context.Context, repo store.Repo, refreshDefaultBranch bool) error {
 	job := Job{
 		Key:                  repo.FullName + "#rescan",
 		Repo:                 repo,
-		FocusPR:              focusPR,
-		NewCommitPR:          newCommitPR,
+		FullRescan:           true,
 		RefreshDefaultBranch: refreshDefaultBranch,
 		DiscoveredAt:         time.Now().UnixNano(),
 	}

@@ -71,7 +71,8 @@ func TestIssueCommentCommands(t *testing.T) {
 		t.Fatalf("refresh status = %d", rec.Code)
 	}
 	job := receiveJob(t, jobs)
-	if job.Repo.FullName != "trim21/demo" || job.DequeuePR != 0 || job.FocusPR != 7 || job.NewCommitPR != 0 {
+	if job.Repo.FullName != "trim21/demo" || job.DequeuePR != 0 || len(job.Targets) != 1 ||
+		job.Targets[0].PR != 7 || job.Targets[0].NewCommit || job.FullRescan {
 		t.Fatalf("refresh job = %+v", job)
 	}
 

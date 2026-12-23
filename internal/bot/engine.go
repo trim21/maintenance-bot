@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1129,36 +1130,103 @@ func buildScanOrder(numbers []int, focusPR int) []int {
 	return ordered
 }
 
+type RescanTarget struct {
+	PR           int
+	NewCommit    bool
+	DiscoveredAt time.Time
+}
+
+type RescanCommitTarget struct {
+	SHA          string
+	DiscoveredAt time.Time
+}
+
+type RescanOptions struct {
+	FullRescan    bool
+	Targets       []RescanTarget
+	CommitTargets []RescanCommitTarget
+	ConfigBaseSHA string
+	DiscoveredAt  time.Time
+}
+
 func (e *Engine) Rescan(ctx context.Context, repo *store.Repo, focusPR, newCommitPR int) error {
 	return e.RescanAt(ctx, repo, focusPR, newCommitPR, time.Now())
 }
 
 func (e *Engine) RescanAt(ctx context.Context, repo *store.Repo, focusPR, newCommitPR int, discoveredAt time.Time) error {
-	if e.store != nil {
-		if err := e.store.TouchRepo(ctx, repo.FullName); err != nil {
-			log.Warn().Err(err).Str("repo", repo.FullName).Msg("touch repo activity failed")
-		}
+	if focusPR > 0 {
+		return e.RescanWithOptions(ctx, repo, RescanOptions{
+			Targets: []RescanTarget{{
+				PR:           focusPR,
+				NewCommit:    focusPR == newCommitPR,
+				DiscoveredAt: discoveredAt,
+			}},
+			DiscoveredAt: discoveredAt,
+		})
+	}
+	return e.RescanWithOptions(ctx, repo, RescanOptions{
+		FullRescan:   true,
+		DiscoveredAt: discoveredAt,
+	})
+}
+
+func (e *Engine) RescanWithOptions(ctx context.Context, repo *store.Repo, opts RescanOptions) error {
+	batchTime := opts.DiscoveredAt
+	if batchTime.IsZero() {
+		batchTime = time.Now()
 	}
 	cp, err := e.getClients(repo.InstallationID)
 	if err != nil {
 		return err
 	}
-	batchTime := discoveredAt
-	if batchTime.IsZero() {
-		batchTime = time.Now()
+
+	configUnchanged := false
+	if opts.ConfigBaseSHA != "" && !opts.FullRescan {
+		changed, err := e.defaultBranchConfigChanged(ctx, cp.rest, repo, opts.ConfigBaseSHA, repo.DefaultBranchSHA)
+		if err != nil {
+			return err
+		}
+		if changed {
+			opts.FullRescan = true
+		} else {
+			configUnchanged = true
+		}
 	}
-	var firstErr error
-	if focusPR > 0 {
-		if e.store != nil {
-			if err := e.store.ClearQueueBlock(ctx, repo.FullName, focusPR); err != nil {
-				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", focusPR).Msg("clear queue block failed")
+	hasPRTargets := len(opts.Targets) > 0 || len(opts.CommitTargets) > 0
+	if !opts.FullRescan && len(opts.CommitTargets) > 0 {
+		for _, target := range opts.CommitTargets {
+			numbers, err := resolveCommitPRNumbers(ctx, cp.rest, repo, target.SHA)
+			if err != nil {
+				return err
+			}
+			at := target.DiscoveredAt
+			if at.IsZero() {
+				at = batchTime
+			}
+			for _, number := range numbers {
+				opts.Targets = appendRescanTarget(opts.Targets, RescanTarget{
+					PR:           number,
+					DiscoveredAt: at,
+				})
 			}
 		}
-		if err := e.processPR(ctx, repo, focusPR, focusPR == newCommitPR, false, batchTime); err != nil {
-			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", focusPR).Msg("rescan pull request failed")
-			firstErr = err
+	}
+	if !opts.FullRescan && len(opts.Targets) == 0 {
+		if !configUnchanged && hasPRTargets {
+			return nil
 		}
-	} else {
+	}
+	if e.store != nil {
+		if err := e.store.TouchRepo(ctx, repo.FullName); err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Msg("touch repo activity failed")
+		}
+	}
+	if !opts.FullRescan && len(opts.Targets) == 0 {
+		return e.finishRescanQueues(ctx, repo, cp, nil)
+	}
+
+	var firstErr error
+	if opts.FullRescan {
 		numbers, err := listOpenPRNumbers(ctx, cp.rest, repo.Owner, repo.Name)
 		if err != nil {
 			allowed, checkErr := repositoryAllowsPullRequests(ctx, cp.rest, repo.Owner, repo.Name)
@@ -1170,17 +1238,166 @@ func (e *Engine) RescanAt(ctx context.Context, repo *store.Repo, focusPR, newCom
 			}
 			return err
 		}
+		newCommitPRs := make(map[int]bool, len(opts.Targets))
+		for _, target := range opts.Targets {
+			if target.PR > 0 && target.NewCommit {
+				newCommitPRs[target.PR] = true
+			}
+		}
 		for i, number := range buildScanOrder(numbers, 0) {
 			enqueueAt := batchTime.Add(time.Duration(i))
-			if err := e.processPR(ctx, repo, number, number == newCommitPR, false, enqueueAt); err != nil {
+			if err := e.processPR(ctx, repo, number, newCommitPRs[number], false, enqueueAt); err != nil {
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("rescan pull request failed")
 				if firstErr == nil {
 					firstErr = err
 				}
 			}
 		}
+	} else {
+		for _, target := range mergeRescanTargets(opts.Targets) {
+			if e.store != nil {
+				if err := e.store.ClearQueueBlock(ctx, repo.FullName, target.PR); err != nil {
+					log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", target.PR).Msg("clear queue block failed")
+				}
+			}
+			at := target.DiscoveredAt
+			if at.IsZero() {
+				at = batchTime
+			}
+			if err := e.processPR(ctx, repo, target.PR, target.NewCommit, false, at); err != nil {
+				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", target.PR).Msg("rescan pull request failed")
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
 	}
+	return e.finishRescanQueues(ctx, repo, cp, firstErr)
+}
 
+func appendRescanTarget(targets []RescanTarget, target RescanTarget) []RescanTarget {
+	if target.PR <= 0 {
+		return targets
+	}
+	for i := range targets {
+		if targets[i].PR != target.PR {
+			continue
+		}
+		if !target.DiscoveredAt.IsZero() && (targets[i].DiscoveredAt.IsZero() || target.DiscoveredAt.Before(targets[i].DiscoveredAt)) {
+			targets[i].DiscoveredAt = target.DiscoveredAt
+		}
+		targets[i].NewCommit = targets[i].NewCommit || target.NewCommit
+		return targets
+	}
+	return append(targets, target)
+}
+
+func mergeRescanTargets(targets []RescanTarget) []RescanTarget {
+	merged := make([]RescanTarget, 0, len(targets))
+	for _, target := range targets {
+		merged = appendRescanTarget(merged, target)
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		if !merged[i].DiscoveredAt.Equal(merged[j].DiscoveredAt) {
+			if merged[i].DiscoveredAt.IsZero() {
+				return false
+			}
+			if merged[j].DiscoveredAt.IsZero() {
+				return true
+			}
+			return merged[i].DiscoveredAt.Before(merged[j].DiscoveredAt)
+		}
+		return merged[i].PR < merged[j].PR
+	})
+	return merged
+}
+
+func resolveCommitPRNumbers(ctx context.Context, rest *github.Client, repo *store.Repo, sha string) ([]int, error) {
+	if sha == "" {
+		return nil, nil
+	}
+	opts := &github.ListOptions{PerPage: 100}
+	seen := make(map[int]bool)
+	var numbers []int
+	for {
+		prs, resp, err := rest.PullRequests.ListPullRequestsWithCommit(ctx, repo.Owner, repo.Name, sha, opts)
+		if err != nil {
+			if isNotFound(err) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("list pull requests for commit %s/%s@%s: %w", repo.Owner, repo.Name, sha, err)
+		}
+		for _, pr := range prs {
+			if pr.GetState() != "open" {
+				continue
+			}
+			number := pr.GetNumber()
+			if number != 0 && !seen[number] {
+				seen[number] = true
+				numbers = append(numbers, number)
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	sort.Ints(numbers)
+	return numbers, nil
+}
+
+func (e *Engine) defaultBranchConfigChanged(ctx context.Context, rest *github.Client, repo *store.Repo, oldSHA, newSHA string) (bool, error) {
+	if oldSHA == newSHA {
+		return false, nil
+	}
+	if oldSHA == "" || newSHA == "" {
+		return true, nil
+	}
+	oldContent, oldExists, err := e.readConfigAt(ctx, rest, repo, oldSHA)
+	if err != nil {
+		if errors.Is(err, ErrInvalidConfig) {
+			return true, nil
+		}
+		return false, err
+	}
+	newContent, newExists, err := e.readConfigAt(ctx, rest, repo, newSHA)
+	if err != nil {
+		if errors.Is(err, ErrInvalidConfig) {
+			return true, nil
+		}
+		return false, err
+	}
+	if oldExists != newExists {
+		return true, nil
+	}
+	return oldExists && oldContent != newContent, nil
+}
+
+func (e *Engine) readConfigAt(ctx context.Context, rest *github.Client, repo *store.Repo, sha string) (string, bool, error) {
+	if e.store != nil {
+		content, ok, err := e.store.GetConfigCache(ctx, repo.FullName, sha, e.configPath)
+		if err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Str("sha", sha).Msg("read config cache failed")
+		} else if ok {
+			return content, true, nil
+		}
+	}
+	content, err := fetchConfigContent(ctx, rest, repo.Owner, repo.Name, sha, e.configPath)
+	if errors.Is(err, ErrConfigNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if e.store != nil {
+		if putErr := e.store.PutConfigCache(ctx, repo.FullName, sha, e.configPath, content); putErr != nil {
+			log.Warn().Err(putErr).Str("repo", repo.FullName).Str("sha", sha).Msg("save config cache failed")
+		}
+	}
+	return content, true, nil
+}
+
+func (e *Engine) finishRescanQueues(ctx context.Context, repo *store.Repo, cp *clientPair, firstErr error) error {
 	// Run queues after the affected PRs have been evaluated, so every
 	// eligible PR is enqueued before the queue head is processed.
 	unlock, err := e.lockRepo(ctx, repo.FullName)

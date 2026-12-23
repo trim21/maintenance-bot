@@ -205,7 +205,8 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("pull_request = %d", rec.Code)
 	}
 	job := receiveJob(t, jobs)
-	if job.FocusPR != 7 || job.NewCommitPR != 0 || job.Repo.FullName != "trim21/demo" || job.Repo.InstallationID != 123 || job.Repo.DefaultBranch != "main" {
+	if len(job.Targets) != 1 || job.Targets[0].PR != 7 || job.Targets[0].NewCommit || job.FullRescan ||
+		job.Repo.FullName != "trim21/demo" || job.Repo.InstallationID != 123 || job.Repo.DefaultBranch != "main" {
 		t.Fatalf("job = %+v", job)
 	}
 	if _, err := s.store.GetRepo(context.Background(), "trim21/demo"); err != nil {
@@ -227,7 +228,7 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("synchronize = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.FocusPR != 7 || job.NewCommitPR != 7 {
+	if len(job.Targets) != 1 || job.Targets[0].PR != 7 || !job.Targets[0].NewCommit || job.FullRescan {
 		t.Fatalf("synchronize job = %+v", job)
 	}
 
@@ -238,7 +239,7 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("review = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.FocusPR != 8 || job.Repo.FullName != "trim21/demo" {
+	if len(job.Targets) != 1 || job.Targets[0].PR != 8 || job.Repo.FullName != "trim21/demo" || job.FullRescan {
 		t.Fatalf("review job = %+v", job)
 	}
 
@@ -251,11 +252,11 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("check_run = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.FocusPR != 9 || job.Repo.FullName != "trim21/demo" {
+	if len(job.Targets) != 1 || job.Targets[0].PR != 9 || job.Repo.FullName != "trim21/demo" || job.FullRescan {
 		t.Fatalf("check_run job = %+v", job)
 	}
 
-	// check_run without linked PR falls back to commit SHA.
+	// check_run without linked PR targets the commit SHA instead of scanning all PRs.
 	checkBody2 := `{"action":"completed","installation":{"id":123},"repository":{"name":"demo","full_name":"trim21/demo","default_branch":"main","owner":{"login":"trim21"}},"check_run":{"head_sha":"cafebabe","pull_requests":[]}}`
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, signedRequest(t, s.secret, "check_run", "d-check2", checkBody2))
@@ -263,11 +264,12 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("check_run commit = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.FocusPR != 0 || job.Repo.FullName != "trim21/demo" {
+	if len(job.Targets) != 0 || len(job.CommitTargets) != 1 || job.CommitTargets[0].SHA != "cafebabe" ||
+		job.FullRescan || job.Repo.FullName != "trim21/demo" {
 		t.Fatalf("check_run commit job = %+v", job)
 	}
 
-	// status event.
+	// status event targets the commit SHA instead of scanning all PRs.
 	statusBody := `{"installation":{"id":123},"repository":{"name":"demo","full_name":"trim21/demo","default_branch":"main","owner":{"login":"trim21"}},"sha":"feedface"}`
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, signedRequest(t, s.secret, "status", "d-status", statusBody))
@@ -275,19 +277,21 @@ func TestWebhookHandler(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.FocusPR != 0 || job.Repo.FullName != "trim21/demo" {
+	if len(job.Targets) != 0 || len(job.CommitTargets) != 1 || job.CommitTargets[0].SHA != "feedface" ||
+		job.FullRescan || job.Repo.FullName != "trim21/demo" {
 		t.Fatalf("status job = %+v", job)
 	}
 
-	// push to default branch triggers rescan; other branch is ignored.
-	pushBody := `{"installation":{"id":123},"repository":{"name":"demo","full_name":"trim21/demo","default_branch":"main","owner":{"login":"trim21"}},"ref":"refs/heads/main","after":"facefeed"}`
+	// push to default branch defers config comparison to the worker; other branch is ignored.
+	pushBody := `{"installation":{"id":123},"repository":{"name":"demo","full_name":"trim21/demo","default_branch":"main","owner":{"login":"trim21"}},"ref":"refs/heads/main","before":"oldsha","after":"facefeed"}`
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, signedRequest(t, s.secret, "push", "d-push", pushBody))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("push = %d", rec.Code)
 	}
 	job = receiveJob(t, jobs)
-	if job.Repo.FullName != "trim21/demo" || job.FocusPR != 0 {
+	if job.Repo.FullName != "trim21/demo" || job.FullRescan || !job.InvalidateConfig ||
+		job.PreviousDefaultBranchSHA != "oldsha" {
 		t.Fatalf("push job = %+v", job)
 	}
 	stored, err := s.store.GetRepo(context.Background(), "trim21/demo")
@@ -320,28 +324,30 @@ func TestDispatcherDedupAndRerun(t *testing.T) {
 	finished := make(chan Job, 8)
 	d := NewDispatcher(ctx, 1, func(_ context.Context, job Job) {
 		started <- job
-		if job.Key == "k1" && job.FocusPR == 1 {
+		if job.Key == "k1" && len(job.Targets) > 0 && job.Targets[0].PR == 1 {
 			<-release
 		}
 		finished <- job
 	})
 
-	base := Job{Key: "k1", Repo: store.Repo{FullName: "o/r"}, FocusPR: 1}
+	base := Job{Key: "k1", Repo: store.Repo{FullName: "o/r"}, Targets: []JobTarget{{PR: 1}}}
 	d.Enqueue(base)
 	first := receiveJob(t, started)
-	if first.FocusPR != 1 {
+	if len(first.Targets) != 1 || first.Targets[0].PR != 1 {
 		t.Fatalf("first job = %+v", first)
 	}
 
 	// Same key while active is rerun; different key is queued.
-	d.Enqueue(Job{Key: "k1", Repo: store.Repo{FullName: "o/r"}, FocusPR: 2})
-	d.Enqueue(Job{Key: "k2", Repo: store.Repo{FullName: "o/r"}, FocusPR: 3})
+	d.Enqueue(Job{Key: "k1", Repo: store.Repo{FullName: "o/r"}, Targets: []JobTarget{{PR: 2}}})
+	d.Enqueue(Job{Key: "k2", Repo: store.Repo{FullName: "o/r"}, Targets: []JobTarget{{PR: 3}}})
 	close(release)
 
 	got := map[int]bool{}
 	for i := 0; i < 3; i++ {
 		job := receiveJob(t, finished)
-		got[job.FocusPR] = true
+		for _, target := range job.Targets {
+			got[target.PR] = true
+		}
 	}
 	if !got[1] || !got[2] || !got[3] {
 		t.Fatalf("finished jobs = %v", got)
