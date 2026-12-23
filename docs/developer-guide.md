@@ -19,6 +19,7 @@ internal/
     checks.go              check run upsert（Summary/Configuration/Merge Queue）与配置校验
     ruleset.go             读取分支 ruleset 要求、解析 allowed merge method
     engine.go              规则执行、label/merge/queue 状态机、rescan、队列状态 check
+    dashboard.go           GitHub App OAuth 登录、session、只读 dashboard 与 PR 规则调试页面
     server.go              HTTP 路由、webhook 验签/去重、issue_comment 命令、持久化 webhook 事务
     worker.go              数据库 job worker：claim、lease、重试、启动恢复
     token.go               CLI 模式 token 客户端
@@ -36,6 +37,7 @@ internal/
     migrate_test.go        转换器测试
   store/                   数据库层（SQLite / PostgreSQL）
     store.go               schema、repo、queue、delivery、queue block、lock 操作
+    dashboard.go           dashboard 只读查询：按 owner 过滤 repos/queue/blocks、列出 jobs
     jobs.go                持久化 job 队列、AcceptWebhook 事务、claim/lease/retry
     jobs_test.go           持久化 job 与事务恢复测试
     store_test.go          存储测试
@@ -108,6 +110,13 @@ maintenance-bot migrate --repo owner/name [--branch ci/maintenance-bot-migrate-c
 - `internal/migrate/migrate.go` 定义旧配置结构（yaml KnownFields 严格解析），把旧字段、运算符、逻辑组合和 action 映射成新配置结构，输出前调用 `rules.ParseConfig` 校验；
 - `internal/bot/migrate.go` 负责检查目标文件/分支是否已存在、读取旧配置、创建迁移分支、提交新配置文件、删除旧 `.github/mergify.yml` 并创建 PR；`--dry-run` 只返回转换结果；
 - 测试覆盖典型配置、正则/锚点转换、未知字段/action 报错、dry-run 以及创建 PR 的 GitHub API 调用流程。
+
+## Dashboard
+
+- 复用 GitHub App 自带的 OAuth：`/dashboard/login` 生成 state cookie 并跳转 GitHub authorize，`/oauth` 用 code 换取 user token、调用 `/user` 得到 login 后签发 HMAC session cookie；不需要独立 OAuth App；
+- `GITHUB_CLIENT_SECRET` 未配置时不注册 dashboard 路由（返回 404）；
+- 所有数据按登录 login 与仓库 `owner` 大小写不敏感匹配过滤：repos/queue/blocks 在 store 查询中按 owner 过滤，jobs 解析 payload 中的 `Repo` 后过滤；
+- `/dashboard/pr` 调用 `Engine.DebugPR` 复用 `loadConfig` + `fetchPRState` + `rules.EvaluateRules`，只读取和评估规则，不执行任何 GitHub 写操作；访问非本人仓库返回 403。
 
 ## 规则引擎（`internal/rules`）
 

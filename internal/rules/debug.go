@@ -110,6 +110,10 @@ func RenderSummary(evals []RuleEvaluation) (title, summary string) {
 	return title, summary
 }
 
+func DescribeActions(actions Actions) string {
+	return describeActions(actions)
+}
+
 func describeActions(actions Actions) string {
 	var parts []string
 	if actions.Label != nil {

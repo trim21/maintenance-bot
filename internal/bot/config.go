@@ -22,6 +22,11 @@ type Config struct {
 	AutoMigrate    bool
 	MigrationStart time.Time
 	MigrationWeeks int
+
+	DashboardClientID      string
+	DashboardClientSecret  string
+	DashboardRedirectURL   string
+	DashboardSessionSecret string
 }
 
 func LoadCommonConfigFromEnv() (Config, error) {
@@ -117,6 +122,11 @@ func LoadConfigFromEnv() (Config, error) {
 	if cfg.WebhookSecret == "" {
 		return cfg, fmt.Errorf("GITHUB_WEBHOOK_SECRET is required")
 	}
+
+	cfg.DashboardClientID = envOrDefault("GITHUB_CLIENT_ID", "Iv23liLCej2V68rcJYXk")
+	cfg.DashboardClientSecret = os.Getenv("GITHUB_CLIENT_SECRET")
+	cfg.DashboardRedirectURL = envOrDefault("DASHBOARD_OAUTH_REDIRECT_URL", "https://maintenance-bot.trim21.me/oauth")
+	cfg.DashboardSessionSecret = envOrDefault("DASHBOARD_SESSION_SECRET", cfg.DashboardClientSecret)
 	return cfg, nil
 }
 
