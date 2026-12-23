@@ -11,21 +11,23 @@ import (
 	"github.com/trim21/maintenance-bot/internal/store/ent"
 	"github.com/trim21/maintenance-bot/internal/store/ent/job"
 	"github.com/trim21/maintenance-bot/internal/store/ent/predicate"
+	repoent "github.com/trim21/maintenance-bot/internal/store/ent/repo"
 )
 
 type Job struct {
-	ID          string
-	Kind        string
-	Payload     string
-	DedupKey    string
-	Status      string
-	Attempts    int
-	AvailableAt time.Time
-	LeaseUntil  time.Time
-	LockedBy    string
-	LastError   string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID             string
+	Kind           string
+	Payload        string
+	PendingPayload string
+	DedupKey       string
+	Status         string
+	Attempts       int
+	AvailableAt    time.Time
+	LeaseUntil     time.Time
+	LockedBy       string
+	LastError      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 func newJobID() string {
@@ -36,18 +38,19 @@ func newJobID() string {
 
 func jobFromEnt(e *ent.Job) Job {
 	return Job{
-		ID:          e.ID,
-		Kind:        e.Kind,
-		Payload:     e.Payload,
-		DedupKey:    e.DedupKey,
-		Status:      e.Status,
-		Attempts:    e.Attempts,
-		AvailableAt: e.AvailableAt,
-		LeaseUntil:  e.LeaseUntil,
-		LockedBy:    e.LockedBy,
-		LastError:   e.LastError,
-		CreatedAt:   e.CreatedAt,
-		UpdatedAt:   e.UpdatedAt,
+		ID:             e.ID,
+		Kind:           e.Kind,
+		Payload:        e.Payload,
+		PendingPayload: e.PendingPayload,
+		DedupKey:       e.DedupKey,
+		Status:         e.Status,
+		Attempts:       e.Attempts,
+		AvailableAt:    e.AvailableAt,
+		LeaseUntil:     e.LeaseUntil,
+		LockedBy:       e.LockedBy,
+		LastError:      e.LastError,
+		CreatedAt:      e.CreatedAt,
+		UpdatedAt:      e.UpdatedAt,
 	}
 }
 
@@ -88,11 +91,73 @@ func insertJobTx(ctx context.Context, tx *ent.Tx, kind, payload, dedupKey string
 	return id, true, nil
 }
 
+func (s *Store) upsertCoalescedJobTx(ctx context.Context, tx *ent.Tx, kind, payload, dedupKey string, availableAt time.Time, merge func(string, string) (string, error)) (string, bool, error) {
+	query := tx.Job.Query().
+		Where(job.DedupKeyEQ(dedupKey), job.StatusIn("pending", "running")).
+		Order(job.ByCreatedAt(), job.ByID())
+	if s.driver == "postgres" {
+		query = query.ForUpdate()
+	}
+	entity, err := query.First(ctx)
+	if ent.IsNotFound(err) {
+		return insertJobTx(ctx, tx, kind, payload, dedupKey, availableAt)
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("find coalesced job %q: %w", dedupKey, err)
+	}
+	now := time.Now()
+	switch entity.Status {
+	case "pending":
+		merged, err := merge(entity.Payload, payload)
+		if err != nil {
+			return "", false, fmt.Errorf("merge pending job payload %q: %w", dedupKey, err)
+		}
+		n, err := tx.Job.Update().
+			Where(job.IDEQ(entity.ID), job.StatusEQ("pending")).
+			SetPayload(merged).
+			SetUpdatedAt(now).
+			Save(ctx)
+		if err != nil {
+			return "", false, fmt.Errorf("coalesce pending job %q: %w", dedupKey, err)
+		}
+		if n == 0 {
+			return "", false, fmt.Errorf("coalesce pending job %q: state changed", dedupKey)
+		}
+	case "running":
+		next := entity.PendingPayload
+		if next == "" {
+			next = payload
+		} else {
+			merged, err := merge(next, payload)
+			if err != nil {
+				return "", false, fmt.Errorf("merge running job pending payload %q: %w", dedupKey, err)
+			}
+			next = merged
+		}
+		n, err := tx.Job.Update().
+			Where(job.IDEQ(entity.ID), job.StatusEQ("running")).
+			SetPendingPayload(next).
+			SetUpdatedAt(now).
+			Save(ctx)
+		if err != nil {
+			return "", false, fmt.Errorf("coalesce running job %q: %w", dedupKey, err)
+		}
+		if n == 0 {
+			return "", false, fmt.Errorf("coalesce running job %q: state changed", dedupKey)
+		}
+	}
+	return entity.ID, false, nil
+}
+
 type JobInput struct {
 	Kind        string
 	Payload     string
 	DedupKey    string
 	AvailableAt time.Time
+	// Merge combines an existing pending payload or a running job's
+	// pending_payload with a newly arrived event. When nil, duplicate dedup
+	// keys are dropped instead of coalesced.
+	Merge func(existing, incoming string) (string, error)
 }
 
 // AcceptWebhook atomically records a webhook delivery, optional repo update,
@@ -124,7 +189,25 @@ func (s *Store) AcceptWebhook(ctx context.Context, deliveryID string, repo *Repo
 			return false, err
 		}
 	}
+	needsCoalesce := false
 	for _, j := range jobs {
+		if j.Merge != nil && j.DedupKey != "" {
+			needsCoalesce = true
+			break
+		}
+	}
+	if needsCoalesce && repo != nil && s.driver == "postgres" {
+		if _, err := tx.Repo.Query().Where(repoent.IDEQ(repo.FullName)).ForUpdate().Only(ctx); err != nil {
+			return false, fmt.Errorf("lock repo %q for coalescing: %w", repo.FullName, err)
+		}
+	}
+	for _, j := range jobs {
+		if j.Merge != nil && j.DedupKey != "" {
+			if _, _, err := s.upsertCoalescedJobTx(ctx, tx, j.Kind, j.Payload, j.DedupKey, j.AvailableAt, j.Merge); err != nil {
+				return false, err
+			}
+			continue
+		}
 		if _, _, err := insertJobTx(ctx, tx, j.Kind, j.Payload, j.DedupKey, j.AvailableAt); err != nil {
 			return false, err
 		}
@@ -266,6 +349,65 @@ func (s *Store) CompleteJob(ctx context.Context, id, workerID string) error {
 		return fmt.Errorf("complete job %s: lease lost", id)
 	}
 	return nil
+}
+
+func (s *Store) CompleteJobOrRequeue(ctx context.Context, id, workerID string) (bool, error) {
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin job completion transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	query := tx.Job.Query().
+		Where(job.IDEQ(id), job.LockedByEQ(workerID), job.StatusEQ("running"))
+	if s.driver == "postgres" {
+		query = query.ForUpdate()
+	}
+	entity, err := query.Only(ctx)
+	if ent.IsNotFound(err) {
+		return false, fmt.Errorf("complete job %s: lease lost", id)
+	}
+	if err != nil {
+		return false, fmt.Errorf("get running job %s: %w", id, err)
+	}
+	if entity.PendingPayload != "" {
+		now := time.Now()
+		n, err := tx.Job.Update().
+			Where(job.IDEQ(id), job.LockedByEQ(workerID), job.StatusEQ("running")).
+			SetPayload(entity.PendingPayload).
+			SetPendingPayload("").
+			SetStatus("pending").
+			SetAttempts(0).
+			SetAvailableAt(now).
+			SetLeaseUntil(time.Time{}).
+			SetLockedBy("").
+			SetLastError("").
+			SetUpdatedAt(now).
+			Save(ctx)
+		if err != nil {
+			return false, fmt.Errorf("requeue job %s: %w", id, err)
+		}
+		if n == 0 {
+			return false, fmt.Errorf("requeue job %s: lease lost", id)
+		}
+		if err := tx.Commit(); err != nil {
+			return false, fmt.Errorf("commit job requeue: %w", err)
+		}
+		return true, nil
+	}
+	n, err := tx.Job.Delete().
+		Where(job.IDEQ(id), job.LockedByEQ(workerID)).
+		Exec(ctx)
+	if err != nil {
+		return false, fmt.Errorf("complete job: %w", err)
+	}
+	if n == 0 {
+		return false, fmt.Errorf("complete job %s: lease lost", id)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit job completion: %w", err)
+	}
+	return false, nil
 }
 
 func (s *Store) RetryJob(ctx context.Context, id, workerID, lastError string, retryAfter time.Duration) error {

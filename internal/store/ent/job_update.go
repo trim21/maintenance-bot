@@ -57,6 +57,20 @@ func (_u *JobUpdate) SetNillablePayload(v *string) *JobUpdate {
 	return _u
 }
 
+// SetPendingPayload sets the "pending_payload" field.
+func (_u *JobUpdate) SetPendingPayload(v string) *JobUpdate {
+	_u.mutation.SetPendingPayload(v)
+	return _u
+}
+
+// SetNillablePendingPayload sets the "pending_payload" field if the given value is not nil.
+func (_u *JobUpdate) SetNillablePendingPayload(v *string) *JobUpdate {
+	if v != nil {
+		_u.SetPendingPayload(*v)
+	}
+	return _u
+}
+
 // SetDedupKey sets the "dedup_key" field.
 func (_u *JobUpdate) SetDedupKey(v string) *JobUpdate {
 	_u.mutation.SetDedupKey(v)
@@ -243,6 +257,9 @@ func (_u *JobUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.Payload(); ok {
 		_spec.SetField(job.FieldPayload, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.PendingPayload(); ok {
+		_spec.SetField(job.FieldPendingPayload, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.DedupKey(); ok {
 		_spec.SetField(job.FieldDedupKey, field.TypeString, value)
 	}
@@ -319,6 +336,20 @@ func (_u *JobUpdateOne) SetPayload(v string) *JobUpdateOne {
 func (_u *JobUpdateOne) SetNillablePayload(v *string) *JobUpdateOne {
 	if v != nil {
 		_u.SetPayload(*v)
+	}
+	return _u
+}
+
+// SetPendingPayload sets the "pending_payload" field.
+func (_u *JobUpdateOne) SetPendingPayload(v string) *JobUpdateOne {
+	_u.mutation.SetPendingPayload(v)
+	return _u
+}
+
+// SetNillablePendingPayload sets the "pending_payload" field if the given value is not nil.
+func (_u *JobUpdateOne) SetNillablePendingPayload(v *string) *JobUpdateOne {
+	if v != nil {
+		_u.SetPendingPayload(*v)
 	}
 	return _u
 }
@@ -538,6 +569,9 @@ func (_u *JobUpdateOne) sqlSave(ctx context.Context) (_node *Job, err error) {
 	}
 	if value, ok := _u.mutation.Payload(); ok {
 		_spec.SetField(job.FieldPayload, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.PendingPayload(); ok {
+		_spec.SetField(job.FieldPendingPayload, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.DedupKey(); ok {
 		_spec.SetField(job.FieldDedupKey, field.TypeString, value)

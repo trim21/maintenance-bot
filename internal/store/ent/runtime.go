@@ -14,20 +14,24 @@ import (
 func init() {
 	jobFields := schema.Job{}.Fields()
 	_ = jobFields
+	// jobDescPendingPayload is the schema descriptor for pending_payload field.
+	jobDescPendingPayload := jobFields[3].Descriptor()
+	// job.DefaultPendingPayload holds the default value on creation for the pending_payload field.
+	job.DefaultPendingPayload = jobDescPendingPayload.Default.(string)
 	// jobDescDedupKey is the schema descriptor for dedup_key field.
-	jobDescDedupKey := jobFields[3].Descriptor()
+	jobDescDedupKey := jobFields[4].Descriptor()
 	// job.DefaultDedupKey holds the default value on creation for the dedup_key field.
 	job.DefaultDedupKey = jobDescDedupKey.Default.(string)
 	// jobDescAttempts is the schema descriptor for attempts field.
-	jobDescAttempts := jobFields[5].Descriptor()
+	jobDescAttempts := jobFields[6].Descriptor()
 	// job.DefaultAttempts holds the default value on creation for the attempts field.
 	job.DefaultAttempts = jobDescAttempts.Default.(int)
 	// jobDescLockedBy is the schema descriptor for locked_by field.
-	jobDescLockedBy := jobFields[8].Descriptor()
+	jobDescLockedBy := jobFields[9].Descriptor()
 	// job.DefaultLockedBy holds the default value on creation for the locked_by field.
 	job.DefaultLockedBy = jobDescLockedBy.Default.(string)
 	// jobDescLastError is the schema descriptor for last_error field.
-	jobDescLastError := jobFields[9].Descriptor()
+	jobDescLastError := jobFields[10].Descriptor()
 	// job.DefaultLastError holds the default value on creation for the last_error field.
 	job.DefaultLastError = jobDescLastError.Default.(string)
 	repoFields := schema.Repo{}.Fields()

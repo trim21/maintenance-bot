@@ -21,6 +21,8 @@ type Job struct {
 	Kind string `json:"kind,omitempty"`
 	// Payload holds the value of the "payload" field.
 	Payload string `json:"payload,omitempty"`
+	// PendingPayload holds the value of the "pending_payload" field.
+	PendingPayload string `json:"pending_payload,omitempty"`
 	// DedupKey holds the value of the "dedup_key" field.
 	DedupKey string `json:"dedup_key,omitempty"`
 	// Status holds the value of the "status" field.
@@ -49,7 +51,7 @@ func (*Job) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case job.FieldAttempts:
 			values[i] = new(sql.NullInt64)
-		case job.FieldID, job.FieldKind, job.FieldPayload, job.FieldDedupKey, job.FieldStatus, job.FieldLockedBy, job.FieldLastError:
+		case job.FieldID, job.FieldKind, job.FieldPayload, job.FieldPendingPayload, job.FieldDedupKey, job.FieldStatus, job.FieldLockedBy, job.FieldLastError:
 			values[i] = new(sql.NullString)
 		case job.FieldAvailableAt, job.FieldLeaseUntil, job.FieldCreatedAt, job.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
@@ -85,6 +87,12 @@ func (_m *Job) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field payload", values[i])
 			} else if value.Valid {
 				_m.Payload = value.String
+			}
+		case job.FieldPendingPayload:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field pending_payload", values[i])
+			} else if value.Valid {
+				_m.PendingPayload = value.String
 			}
 		case job.FieldDedupKey:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -181,6 +189,9 @@ func (_m *Job) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("payload=")
 	builder.WriteString(_m.Payload)
+	builder.WriteString(", ")
+	builder.WriteString("pending_payload=")
+	builder.WriteString(_m.PendingPayload)
 	builder.WriteString(", ")
 	builder.WriteString("dedup_key=")
 	builder.WriteString(_m.DedupKey)

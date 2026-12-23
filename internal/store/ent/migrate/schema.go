@@ -47,6 +47,7 @@ var (
 		{Name: "id", Type: field.TypeString},
 		{Name: "kind", Type: field.TypeString},
 		{Name: "payload", Type: field.TypeString},
+		{Name: "pending_payload", Type: field.TypeString, Default: ""},
 		{Name: "dedup_key", Type: field.TypeString, Default: ""},
 		{Name: "status", Type: field.TypeString},
 		{Name: "attempts", Type: field.TypeInt, Default: 0},
@@ -66,12 +67,12 @@ var (
 			{
 				Name:    "jobs_available_idx",
 				Unique:  false,
-				Columns: []*schema.Column{JobsColumns[4], JobsColumns[6]},
+				Columns: []*schema.Column{JobsColumns[5], JobsColumns[7]},
 			},
 			{
 				Name:    "jobs_dedup_idx",
 				Unique:  false,
-				Columns: []*schema.Column{JobsColumns[3], JobsColumns[4]},
+				Columns: []*schema.Column{JobsColumns[4], JobsColumns[5]},
 			},
 		},
 	}

@@ -35,6 +35,20 @@ func (_c *JobCreate) SetPayload(v string) *JobCreate {
 	return _c
 }
 
+// SetPendingPayload sets the "pending_payload" field.
+func (_c *JobCreate) SetPendingPayload(v string) *JobCreate {
+	_c.mutation.SetPendingPayload(v)
+	return _c
+}
+
+// SetNillablePendingPayload sets the "pending_payload" field if the given value is not nil.
+func (_c *JobCreate) SetNillablePendingPayload(v *string) *JobCreate {
+	if v != nil {
+		_c.SetPendingPayload(*v)
+	}
+	return _c
+}
+
 // SetDedupKey sets the "dedup_key" field.
 func (_c *JobCreate) SetDedupKey(v string) *JobCreate {
 	_c.mutation.SetDedupKey(v)
@@ -162,6 +176,10 @@ func (_c *JobCreate) ExecX(ctx context.Context) {
 
 // defaults sets the default values of the builder before save.
 func (_c *JobCreate) defaults() {
+	if _, ok := _c.mutation.PendingPayload(); !ok {
+		v := job.DefaultPendingPayload
+		_c.mutation.SetPendingPayload(v)
+	}
 	if _, ok := _c.mutation.DedupKey(); !ok {
 		v := job.DefaultDedupKey
 		_c.mutation.SetDedupKey(v)
@@ -187,6 +205,9 @@ func (_c *JobCreate) check() error {
 	}
 	if _, ok := _c.mutation.Payload(); !ok {
 		return &ValidationError{Name: "payload", err: errors.New(`ent: missing required field "Job.payload"`)}
+	}
+	if _, ok := _c.mutation.PendingPayload(); !ok {
+		return &ValidationError{Name: "pending_payload", err: errors.New(`ent: missing required field "Job.pending_payload"`)}
 	}
 	if _, ok := _c.mutation.DedupKey(); !ok {
 		return &ValidationError{Name: "dedup_key", err: errors.New(`ent: missing required field "Job.dedup_key"`)}
@@ -258,6 +279,10 @@ func (_c *JobCreate) createSpec() (*Job, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Payload(); ok {
 		_spec.SetField(job.FieldPayload, field.TypeString, value)
 		_node.Payload = value
+	}
+	if value, ok := _c.mutation.PendingPayload(); ok {
+		_spec.SetField(job.FieldPendingPayload, field.TypeString, value)
+		_node.PendingPayload = value
 	}
 	if value, ok := _c.mutation.DedupKey(); ok {
 		_spec.SetField(job.FieldDedupKey, field.TypeString, value)
@@ -368,6 +393,18 @@ func (u *JobUpsert) SetPayload(v string) *JobUpsert {
 // UpdatePayload sets the "payload" field to the value that was provided on create.
 func (u *JobUpsert) UpdatePayload() *JobUpsert {
 	u.SetExcluded(job.FieldPayload)
+	return u
+}
+
+// SetPendingPayload sets the "pending_payload" field.
+func (u *JobUpsert) SetPendingPayload(v string) *JobUpsert {
+	u.Set(job.FieldPendingPayload, v)
+	return u
+}
+
+// UpdatePendingPayload sets the "pending_payload" field to the value that was provided on create.
+func (u *JobUpsert) UpdatePendingPayload() *JobUpsert {
+	u.SetExcluded(job.FieldPendingPayload)
 	return u
 }
 
@@ -558,6 +595,20 @@ func (u *JobUpsertOne) SetPayload(v string) *JobUpsertOne {
 func (u *JobUpsertOne) UpdatePayload() *JobUpsertOne {
 	return u.Update(func(s *JobUpsert) {
 		s.UpdatePayload()
+	})
+}
+
+// SetPendingPayload sets the "pending_payload" field.
+func (u *JobUpsertOne) SetPendingPayload(v string) *JobUpsertOne {
+	return u.Update(func(s *JobUpsert) {
+		s.SetPendingPayload(v)
+	})
+}
+
+// UpdatePendingPayload sets the "pending_payload" field to the value that was provided on create.
+func (u *JobUpsertOne) UpdatePendingPayload() *JobUpsertOne {
+	return u.Update(func(s *JobUpsert) {
+		s.UpdatePendingPayload()
 	})
 }
 
@@ -934,6 +985,20 @@ func (u *JobUpsertBulk) SetPayload(v string) *JobUpsertBulk {
 func (u *JobUpsertBulk) UpdatePayload() *JobUpsertBulk {
 	return u.Update(func(s *JobUpsert) {
 		s.UpdatePayload()
+	})
+}
+
+// SetPendingPayload sets the "pending_payload" field.
+func (u *JobUpsertBulk) SetPendingPayload(v string) *JobUpsertBulk {
+	return u.Update(func(s *JobUpsert) {
+		s.SetPendingPayload(v)
+	})
+}
+
+// UpdatePendingPayload sets the "pending_payload" field to the value that was provided on create.
+func (u *JobUpsertBulk) UpdatePendingPayload() *JobUpsertBulk {
+	return u.Update(func(s *JobUpsert) {
+		s.UpdatePendingPayload()
 	})
 }
 

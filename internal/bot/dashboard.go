@@ -202,6 +202,10 @@ func (d *dashboard) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		if pr == 0 {
 			pr = job.RequeuePR
 		}
+		lastError := record.LastError
+		if lastError == ErrRepoLocked.Error() {
+			lastError = ""
+		}
 		view.Jobs = append(view.Jobs, dashboardJobView{
 			ID:          record.ID,
 			Kind:        record.Kind,
@@ -209,7 +213,7 @@ func (d *dashboard) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			PR:          pr,
 			Status:      record.Status,
 			Attempts:    record.Attempts,
-			LastError:   record.LastError,
+			LastError:   lastError,
 			AvailableAt: formatTime(record.AvailableAt),
 			UpdatedAt:   formatTime(record.UpdatedAt),
 		})
