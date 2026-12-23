@@ -164,7 +164,7 @@ type Condition interface {
 - `fetchPRState`：
   - 获取 PR 详情；`Mergeable == nil` 时等待 500ms 重试一次；
   - `CompareCommits(baseSHA, headSHA)` 得到 `BehindBy` 作为 `CommitsBehind`；
-  - `ListReviews` 按用户取最新非 `COMMENTED` 状态，得到批准者列表 `ApprovedBy` 和 request changes 者列表 `ChangesRequestedBy`；计数条件直接比较列表长度；
+  - `ListReviews` 按用户取最新非 `COMMENTED` 状态，得到批准者列表 `ApprovedBy` 和 request changes 者列表 `ChangesRequestedBy`；只有最新 `APPROVED` review 的 `commit_id` 等于当前 head SHA 且批准者通过 `GetPermissionLevel` 校验拥有写权限（admin/maintain/write）才计入 `ApprovedBy`；计数条件直接比较列表长度；
   - `ListCheckRunsForRef`（分页上限）保留每个 name 的所有 check run 状态；再合并 `ListStatuses`（每个 context 最新一条，已被 check run 覆盖的同名 context 不重复加入）；
   - `PRState.AllChecks` 保存同名多状态；`check[<name>] == <state>` 条件按“同名结果中任意一个匹配即满足”求值，`!=` 表示所有同名结果都不匹配该状态，与 Mergify 行为一致；
   - 配置需要时通过 GitHub GraphQL 查询 `reviewThreads` 未解决数量（分页上限）。

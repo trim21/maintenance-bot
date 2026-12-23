@@ -167,8 +167,8 @@ conditions:
 | `labels` | PR 标签集合；用 `contains(labels, "x")` 判断包含，`matches`/`glob` 匹配任意标签名 |
 | `conflict`、`draft`、`merged`、`closed` | 布尔条件，直接写字段名；取反用 `not` |
 | `commits-behind` | head 落后 base 的提交数 |
-| `approved-by` | 当前批准 review 的用户名列表；用 `contains`/`matches`/`glob` 判断成员或匹配任意成员 |
-| `approved-count` | 当前批准 review 的用户数 |
+| `approved-by` | 当前批准 review 的用户名列表；只统计对当前 head commit 给出 `APPROVED` 且拥有仓库写权限（admin/maintain/write）的用户；用 `contains`/`matches`/`glob` 判断成员或匹配任意成员 |
+| `approved-count` | 当前批准 review 的用户数（过滤规则同 `approved-by`） |
 | `changes-requested-by` | 当前 request changes review 的用户名列表；用 `contains`/`matches`/`glob` 判断成员或匹配任意成员 |
 | `changes-requested-count` | 当前 request changes review 的用户数 |
 | `review-threads-unresolved` | 未解决的 review thread 数（通过 GraphQL 查询） |
