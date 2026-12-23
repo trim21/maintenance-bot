@@ -131,9 +131,6 @@ func (c *comparisonCondition) Evaluate(st *PRState) bool {
 	case "base":
 		return compareString(st.BaseBranch, c.op, c.value, c.regex)
 	case "head":
-		if !st.SameRepo() {
-			return false
-		}
 		return compareString(st.HeadBranch, c.op, c.value, c.regex)
 	case "head-repo":
 		return compareString(st.HeadRepo, c.op, c.value, c.regex)

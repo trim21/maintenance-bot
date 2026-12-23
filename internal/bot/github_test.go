@@ -104,9 +104,6 @@ func TestFetchPRStateSetsHeadRepo(t *testing.T) {
 	if state.HeadRepo != "fork/r" {
 		t.Fatalf("HeadRepo = %q, want %q", state.HeadRepo, "fork/r")
 	}
-	if state.SameRepo() {
-		t.Fatal("fork PR should not be SameRepo")
-	}
 }
 
 func TestFetchReviewersRequiresWritePermissionOnCurrentHead(t *testing.T) {

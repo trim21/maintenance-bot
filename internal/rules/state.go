@@ -1,9 +1,6 @@
 package rules
 
-import (
-	"strings"
-	"time"
-)
+import "time"
 
 type CheckState string
 
@@ -43,11 +40,6 @@ type PRState struct {
 	ReviewDecision     string
 	Checks             map[string]CheckState
 	AllChecks          map[string][]CheckState
-}
-
-func (s *PRState) SameRepo() bool {
-	return s.HeadRepo != "" && s.Owner != "" && s.Repo != "" &&
-		strings.EqualFold(s.HeadRepo, s.Owner+"/"+s.Repo)
 }
 
 func (s *PRState) CheckStates(name string) []CheckState {
