@@ -10,25 +10,31 @@ import (
 )
 
 type Config struct {
-	Addr          string
-	AppID         int64
-	PrivateKey    string
-	WebhookSecret string
-	DatabaseURL   string
-	Concurrency   int
-	ScanInterval  time.Duration
-	ConfigPath    string
-	AppSlug       string
+	Addr           string
+	AppID          int64
+	PrivateKey     string
+	WebhookSecret  string
+	DatabaseURL    string
+	Concurrency    int
+	ScanInterval   time.Duration
+	ConfigPath     string
+	AppSlug        string
+	AutoMigrate    bool
+	MigrationStart time.Time
+	MigrationWeeks int
 }
 
 func LoadCommonConfigFromEnv() (Config, error) {
 	cfg := Config{
-		Addr:         envOrDefault("ADDR", ":8080"),
-		DatabaseURL:  envOrDefault("DATABASE_URL", "data/maintenance-bot.db"),
-		ConfigPath:   envOrDefault("CONFIG_PATH", ".github/maintenance-bot.yaml"),
-		AppSlug:      envOrDefault("GITHUB_APP_SLUG", "maintenance-bot"),
-		Concurrency:  4,
-		ScanInterval: 2 * time.Hour,
+		Addr:           envOrDefault("ADDR", ":8080"),
+		DatabaseURL:    envOrDefault("DATABASE_URL", "data/maintenance-bot.db"),
+		ConfigPath:     envOrDefault("CONFIG_PATH", ".github/maintenance-bot.yaml"),
+		AppSlug:        envOrDefault("GITHUB_APP_SLUG", "maintenance-bot"),
+		Concurrency:    4,
+		ScanInterval:   2 * time.Hour,
+		AutoMigrate:    true,
+		MigrationStart: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC),
+		MigrationWeeks: 20,
 	}
 
 	if v := os.Getenv("CONCURRENCY"); v != "" {
@@ -44,6 +50,27 @@ func LoadCommonConfigFromEnv() (Config, error) {
 			return cfg, fmt.Errorf("invalid SCAN_INTERVAL %q", v)
 		}
 		cfg.ScanInterval = d
+	}
+	if v := os.Getenv("AUTO_MIGRATE"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid AUTO_MIGRATE %q", v)
+		}
+		cfg.AutoMigrate = b
+	}
+	if v := os.Getenv("MIGRATION_START"); v != "" {
+		t, err := time.ParseInLocation("2006-01-02", v, time.UTC)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid MIGRATION_START %q", v)
+		}
+		cfg.MigrationStart = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	}
+	if v := os.Getenv("MIGRATION_WEEKS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return cfg, fmt.Errorf("invalid MIGRATION_WEEKS %q", v)
+		}
+		cfg.MigrationWeeks = n
 	}
 	return cfg, nil
 }

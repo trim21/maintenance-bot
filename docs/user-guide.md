@@ -39,12 +39,12 @@ pull_request_rules:
       - commits-behind == 0
       - or:
           - approved-count >= 1
-          - label == ci:auto-merge
+          - 'contains(labels, "ci:auto-merge")'
       - not:
           and:
             - "head =* renovate/lockfile-maintenance-*"
             - "created-at > 24h ago"
-      - check-success == ci-checks
+      - check[ci-checks] == success
     actions:
       queue:
         name: default
@@ -55,7 +55,8 @@ pull_request_rules:
 每次评估 PR 后，Bot 会在 PR 的当前 head commit 上创建或更新名为 `Summary` 的 GitHub check run，标题和详情页会列出：
 
 - 每条规则是否匹配（`matched` / `not matched`）以及对应 action；
-- 每个条件及其嵌套 `all of` / `any of` / `not` 子条件的满足情况（`[x]` / `[ ]`）。
+- 每个条件及其嵌套 `all of` / `any of` / `not` 子条件的满足情况（`[x]` / `[ ]`）；
+- 带 `merge` / `queue` action 的规则下方会单独列出 `Implicit conditions` 小节，展示 Bot 在执行阶段强制检查的隐式条件（目前为 `not(conflict)`），无需在配置中重复编写。
 
 同一个 head commit 的重复评估会更新同一个 check run，不会重复堆积同名 check run。可以在 PR 的 Checks 列表中打开 `Summary` 的 Details 查看为什么某条规则没有生效。
 
@@ -83,7 +84,7 @@ Bot 会在 PR 的当前 head commit 上创建或更新名为 `Merge Queue` 的 c
 
 Bot 会读取仓库分支 ruleset 的要求并在合并前校验：
 
-- `allowed_merge_methods`：队列规则未显式设置 `merge_method` 时，使用 ruleset 允许的方法；显式配置了不被允许的方法时阻止合并；
+- 仓库设置和 ruleset 的合并方式：先读取仓库的 `allow_merge_commit` / `allow_squash_merge` / `allow_rebase_merge`，再与 ruleset 的 `allowed_merge_methods` 取交集；队列规则未显式设置 `merge_method` 时从允许的方法中选择（优先 merge > squash > rebase），显式配置了不被允许的方法时阻止合并；
 - `required_approving_review_count`：审批数不足时阻止入队/合并；
 - code owner review、required reviewers、`required_review_thread_resolution`：review thread 未全部解决或 review decision 未通过时阻止；
 - `required_status_checks`：同名 check 有任意一个 success/neutral/skipped 即满足，失败或仍在等待时阻止；
@@ -103,32 +104,57 @@ App 需要订阅 `issue_comment` 事件。
 
 ## 条件语法
 
-`conditions` 是列表，列表内所有条件隐式 AND。复杂逻辑用 YAML map 表示：
+`conditions` 是列表，列表内所有条件隐式 AND。复杂逻辑可以用 YAML map 表示：
 
 ```yaml
 conditions:
   - base == master
   - or:
       - approved-count >= 1
-      - label == ci:auto-merge
+      - 'contains(labels, "ci:auto-merge")'
   - not:
       and:
         - "head =* renovate/lockfile-maintenance-*"
         - "created-at > 24h ago"
 ```
 
-也支持字符串简写 `not conflict`。
+也可以使用更紧凑的函数式字符串（适合较短的嵌套条件）：
+
+```yaml
+conditions:
+  - base == master
+  - 'or(["approved-count >= 1", "contains(labels, ci:auto-merge)"])'
+  - 'not(and(["head =* renovate/lockfile-maintenance-*", "created-at > 24h ago"]))'
+```
+
+- 支持 `not(expr)`、`and([...])`、`or([...])`，可以任意嵌套；
+- 列表中的叶子条件可以加引号；含逗号、引号或转义字符时使用双引号字符串；
+- 仍兼容 `not:` / `and:` / `or:` 的 YAML map 写法以及 `not conflict` 简写。
+
+### 函数式条件
+
+- `not(expr)`：对单个条件取反，例如 `not(head =* renovate/*)`、`not(title =~ "(?i).*\\[wip\\].*")`；
+- `and([...])` / `or([...])`：对所有子条件做 AND / OR，可以嵌套，例如 `not(and(["head =* renovate/lockfile-maintenance-*", "created-at > 24h ago"]))`；
+- 子条件可以是一个表达式字符串（通常用双引号包起来），也可以是嵌套的函数调用；
+- 列表字段（`labels`、`approved-by`、`changes-requested-by`）使用函数式条件：
+  - `contains(field, "value")`：列表包含该值，例如 `contains(labels, "ci:auto-merge")`；
+  - `matches(field, "regex")`：列表中任意一项匹配 RE2 正则（整串匹配），例如 `matches(labels, "ci:.*")`；
+  - `glob(field, "pattern")`：列表中任意一项匹配 glob（整串匹配），例如 `glob(labels, "ci:*")`；
+  - 取反使用 `not(...)`，例如 `not(contains(labels, "ci:manual-merge"))`；
+- 旧版的 `label ==` / `label !=` / `label =~` / `label =*` 以及 `approved-by`、`changes-requested-by` 的运算符写法已移除；
+- `!~` 和 `!*` 已移除，取反统一使用 `not(...)`；标量字段的 `!=` 运算符保留。
 
 ### 运算符
 
 | 运算符 | 含义 |
 | --- | --- |
-| `==` / `!=` | 相等 / 不等 |
+| `==` / `!=` | 相等 / 不等（用于标量字段） |
 | `>` / `>=` / `<` / `<=` | 数值或时间比较 |
-| `=~` / `!~` | RE2 正则，**整串匹配**；`(?i)` 等内联 flag 可用 |
-| `=*` / `!*` | glob，整串匹配：`*` 匹配任意字符（含 `/`），`?` 匹配单字符 |
+| `=~` | RE2 正则，**整串匹配**；`(?i)` 等内联 flag 可用 |
+| `=*` | glob，整串匹配：`*` 匹配任意字符（含 `/`），`?` 匹配单字符 |
 
 - 字符串值里含空格时加引号，例如 `title =~ "(?i).*\\[wip\\].*"`；
+- 取反统一使用 `not(...)`，例如 `not(title =~ "...")`、`not(head =* renovate/*)`；不再支持 `!~` / `!*`；
 - 以 `#` 开头的字段名在 YAML 中需要加引号；
 - 正则使用 Go RE2 引擎，线性时间；`=~` 是整串匹配，做子串匹配需要自己写 `.*`；
 - glob 也是整串匹配，`head =* renovate/lockfile-maintenance-*` 会匹配整个 head 分支名。
@@ -138,28 +164,29 @@ conditions:
 | 字段 | 含义 |
 | --- | --- |
 | `base`、`head`、`author`、`title` | PR 字符串字段 |
-| `label` | PR 是否带某标签；`==`/`!=` 判断存在性；`=~`/`=*` 匹配任意标签名 |
+| `labels` | PR 标签集合；用 `contains(labels, "x")` 判断包含，`matches`/`glob` 匹配任意标签名 |
 | `conflict`、`draft`、`merged`、`closed` | 布尔条件，直接写字段名；取反用 `not` |
 | `commits-behind` | head 落后 base 的提交数 |
-| `approved-by` | 当前批准 review 的用户名列表；`==`/`!=` 判断成员，`=~`/`=*` 匹配任意成员 |
+| `approved-by` | 当前批准 review 的用户名列表；用 `contains`/`matches`/`glob` 判断成员或匹配任意成员 |
 | `approved-count` | 当前批准 review 的用户数 |
-| `changes-requested-by` | 当前 request changes review 的用户名列表；支持 `==`/`!=`/`=~`/`=*` |
+| `changes-requested-by` | 当前 request changes review 的用户名列表；用 `contains`/`matches`/`glob` 判断成员或匹配任意成员 |
 | `changes-requested-count` | 当前 request changes review 的用户数 |
 | `review-threads-unresolved` | 未解决的 review thread 数（通过 GraphQL 查询） |
-| `created-at` | 相对创建时间，如 `created-at > 24h ago` 表示 PR 年龄超过 24 小时；支持 `d`/`h`/`m`/`s` 和 `HH:MM[:SS]` |
-| `check-success` / `check-failure` / `check-neutral` / `check-skipped` / `check-pending` | 指定 check run 或 commit status 的最新状态 |
+| `created-at` | PR 创建时间，与 `now - duration` 的时间点比较；如 `created-at > 24h ago` 表示最近 24 小时内创建。支持 `d`/`h`/`m`/`s` 和 `HH:MM[:SS]` |
+| `check[<name>]` | 指定 check run 或 commit status 的状态，如 `check[ci-checks] == success`；支持 `==` / `!=`，状态值见下文 |
 
 #### check 状态说明
 
-- 同名 check run / commit status 的全部结果都会保留；`check-success == xxx` 的含义是“同名 check 中有任意一个成功即满足”，与 Mergify 行为一致；
-- `check-failure` / `check-neutral` / `check-skipped` / `check-pending` 同理，检查同名结果中是否存在对应状态；
+- 语法为 `check[<name>] == <state>` 或 `check[<name>] != <state>`；check 名称带空格或特殊字符时加引号，例如 `check["build (linux)"] == success`；
+- 状态支持 `success`、`failure`、`neutral`、`skipped`、`pending`、`missing`；
+- 同名 check run / commit status 的全部结果都会保留；`==` 的含义是“同名结果中有任意一个匹配该状态即满足”，`!=` 表示没有任何同名结果匹配该状态，与 Mergify 行为一致；
 - commit status 的 context 如果没有同名 check run 会被合并进来；
 - `success`、`neutral`、`skipped`、`pending`、`failure`（包括 `timed_out`、`cancelled`、`action_required`、`failure`、`error` 等）可以区分；
-- 不存在的 check 视为 `missing`，`check-success == xxx` 为 false。
+- 不存在的 check 视为 `missing`，`check[xxx] == success` 为 false。
 
 #### created-at 说明
 
-`created-at > 24h ago` 表示“PR 创建时间早于 24 小时前”，即年龄大于 24 小时；`created-at <= 48:00 ago` 表示年龄不超过 48 小时。
+`created-at` 比较的是 PR 创建时间与相对时间点 `now - duration`，语义与 Mergify 一致：`created-at > 24h ago` 表示 PR 在最近 24 小时内创建（年龄小于 24 小时），`created-at <= 24h ago` 表示 PR 创建已满 24 小时（年龄大于等于 24 小时）。`created-at <= 48:00 ago` 表示创建已满 48 小时。
 
 时间条件不依赖新的 PR 事件：有事件时会即时触发扫描；如果整个仓库连续 `SCAN_INTERVAL`（默认 2 小时）没有任何事件或扫描，服务会安排一次空闲仓库的全量扫描。因此例如 PR 创建满 48 小时后，即使期间没有任何 CI/评论事件，也会在仓库空闲后的扫描中被评估并执行对应 action。
 
@@ -218,7 +245,7 @@ pull_request_rules:
     conditions:
       - base == master
       - approved-count >= 1
-      - check-success == ci-checks
+      - check[ci-checks] == success
     actions:
       queue:
         name: default
@@ -232,7 +259,7 @@ pull_request_rules:
   1. 若 PR 已关闭、是 draft、配置校验失败、或分支 ruleset 要求更多审批，出队/阻止合并；
   2. 若 PR 与 base 冲突，出队；
   3. 若 `commits-behind > 0`，调用 GitHub update-branch 把 base 合并进 head，等待新 head 的 CI；update-branch 失败也会出队并在 `Merge Queue` check 说明原因；
-  4. 规则条件重新满足、PR mergeable 且满足分支 ruleset 合并方式时，按规则配置或 ruleset 允许的 `merge_method` 合并，继续处理下一个 PR；
+  4. 规则条件重新满足、PR mergeable 且满足仓库/ruleset 合并方式时，按规则配置或仓库与 ruleset 共同允许的 `merge_method` 合并，继续处理下一个 PR；
   5. 条件不再满足：如果规则引用的 check 还在 pending/missing，继续等（不会自动超时；可以用 `@maintenance-bot dequeue` 手动移出卡住的队头）；如果 check 失败或条件确定不满足，出队并处理下一个；
   6. merge API 失败时会出队并在 `Merge Queue` check 中显示具体错误，避免队头永久阻塞；
 - 出队时移除 `queued_label`、加上 `dequeued_label`；PR 重新入队或出现新 commit（`synchronize` 事件）时移除 `dequeued_label`；
@@ -278,8 +305,8 @@ pull_request_rules:
       - or:
           - author == renovate[bot]
           - author == dependabot[bot]
-      - label == dependencies
-      - label != ci:manual-merge
+      - 'contains(labels, "dependencies")'
+      - 'not(contains(labels, "ci:manual-merge"))'
     actions:
       label:
         add:
@@ -296,9 +323,9 @@ pull_request_rules:
       - commits-behind == 0
       - or:
           - approved-count >= 1
-          - label == ci:auto-merge
-      - check-success == lint
-      - check-success == test
+          - 'contains(labels, "ci:auto-merge")'
+      - check[lint] == success
+      - check[test] == success
     actions:
       merge:
         method: squash

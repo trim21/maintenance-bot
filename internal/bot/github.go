@@ -25,6 +25,17 @@ func isNotFound(err error) bool {
 	return false
 }
 
+func repositoryAllowsPullRequests(ctx context.Context, rest *github.Client, owner, name string) (bool, error) {
+	ghRepo, _, err := rest.Repositories.Get(ctx, owner, name)
+	if err != nil {
+		return false, fmt.Errorf("get repository %s/%s: %w", owner, name, err)
+	}
+	if ghRepo.GetArchived() || ghRepo.GetDisabled() {
+		return false, nil
+	}
+	return ghRepo.HasPullRequests == nil || ghRepo.GetHasPullRequests(), nil
+}
+
 func isTransientGitHubError(err error) bool {
 	if err == nil {
 		return false
@@ -133,8 +144,18 @@ func fetchPRState(ctx context.Context, rest *github.Client, v4 *githubv4.Client,
 }
 
 func fetchCommitsBehind(ctx context.Context, rest *github.Client, owner, repo string, pr *github.PullRequest) (int, error) {
+	baseRef := pr.GetBase().GetRef()
 	baseSHA := pr.GetBase().GetSHA()
 	headSHA := pr.GetHead().GetSHA()
+	if baseRef != "" {
+		branch, _, err := rest.Repositories.GetBranch(ctx, owner, repo, baseRef, 0)
+		if err != nil {
+			return 0, fmt.Errorf("get base branch %s/%s %s: %w", owner, repo, baseRef, err)
+		}
+		if sha := branch.GetCommit().GetSHA(); sha != "" {
+			baseSHA = sha
+		}
+	}
 	if baseSHA == "" || headSHA == "" {
 		return 0, nil
 	}

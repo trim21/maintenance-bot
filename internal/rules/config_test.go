@@ -34,8 +34,8 @@ pull_request_rules:
       - or:
           - author == renovate[bot]
           - author == dependabot[bot]
-      - label == dependencies
-      - label != ci:manual-merge
+      - 'contains(labels, "dependencies")'
+      - 'not(contains(labels, "ci:manual-merge"))'
     actions:
       label:
         add:
@@ -47,14 +47,14 @@ pull_request_rules:
       - commits-behind == 0
       - or:
           - approved-count >= 1
-          - label == ci:auto-merge
+          - 'contains(labels, "ci:auto-merge")'
       - not:
           and:
             - head =* renovate/lockfile-maintenance-*
             - created-at > 24h ago
       - review-threads-unresolved == 0
-      - check-success == lint
-      - check-success == test
+      - check[lint] == success
+      - check[test] == success
     actions:
       queue:
         name: default
@@ -62,14 +62,14 @@ pull_request_rules:
   - name: direct squash merge
     conditions:
       - base == master
-      - label == ci:auto-merge
+      - 'contains(labels, "ci:auto-merge")'
     actions:
       merge:
         method: squash
 
   - name: backport to 7.x
     conditions:
-      - label == backport/7.x
+      - 'contains(labels, "backport/7.x")'
     actions:
       backport:
         branches:
@@ -321,6 +321,9 @@ func TestEvaluateRulesAndRenderSummary(t *testing.T) {
 	if evals[0].Result.Matched {
 		t.Fatal("conflict rule should not match (state has no conflict)")
 	}
+	if len(evals[2].Implicit) != 1 || !evals[2].Implicit[0].Matched {
+		t.Fatalf("automatic merge implicit conditions = %+v", evals[2].Implicit)
+	}
 	st.Conflict = true
 	st.HeadBranch = "feature/fix"
 	st.CreatedAt = st.Now.Add(-time.Hour)
@@ -354,10 +357,14 @@ func TestEvaluateRulesAndRenderSummary(t *testing.T) {
 		"- [x] any of:",
 		"- [x] `base == master`",
 		"- [x] `commits-behind == 0`",
+		"#### Implicit conditions\n\n- [ ] `not(conflict)`",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)
 		}
+	}
+	if got := strings.Count(summary, "#### Implicit conditions"); got != 2 {
+		t.Fatalf("implicit condition section count = %d, want 2:\n%s", got, summary)
 	}
 }
 

@@ -23,13 +23,43 @@ type Store struct {
 }
 
 type Repo struct {
-	FullName         string `db:"repo"`
-	Owner            string `db:"owner"`
-	Name             string `db:"name"`
-	InstallationID   int64  `db:"installation_id"`
-	DefaultBranch    string `db:"default_branch"`
-	DefaultBranchSHA string `db:"default_branch_sha"`
-	UpdatedAt        int64  `db:"updated_at"`
+	FullName               string `db:"repo"`
+	Owner                  string `db:"owner"`
+	Name                   string `db:"name"`
+	InstallationID         int64  `db:"installation_id"`
+	DefaultBranch          string `db:"default_branch"`
+	DefaultBranchSHA       string `db:"default_branch_sha"`
+	UpdatedAt              int64  `db:"updated_at"`
+	MigrationState         string `db:"migration_state"`
+	MigrationPRNumber      int    `db:"migration_pr_number"`
+	MigrationPRURL         string `db:"migration_pr_url"`
+	MigrationBranch        string `db:"migration_branch"`
+	MigrationLegacySHA     string `db:"migration_legacy_sha"`
+	MigrationNextAttemptAt int64  `db:"migration_next_attempt_at"`
+	MigrationCreatedAt     int64  `db:"migration_created_at"`
+	MigrationLastCheckedAt int64  `db:"migration_last_checked_at"`
+	MigrationError         string `db:"migration_error"`
+}
+
+const repoColumns = `repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at,
+	migration_state, migration_pr_number, migration_pr_url, migration_branch, migration_legacy_sha,
+	migration_next_attempt_at, migration_created_at, migration_last_checked_at, migration_error`
+
+type repoColumnDef struct {
+	name string
+	ddl  string
+}
+
+var repoMigrationColumns = []repoColumnDef{
+	{"migration_state", `TEXT NOT NULL DEFAULT ''`},
+	{"migration_pr_number", `BIGINT NOT NULL DEFAULT 0`},
+	{"migration_pr_url", `TEXT NOT NULL DEFAULT ''`},
+	{"migration_branch", `TEXT NOT NULL DEFAULT ''`},
+	{"migration_legacy_sha", `TEXT NOT NULL DEFAULT ''`},
+	{"migration_next_attempt_at", `BIGINT NOT NULL DEFAULT 0`},
+	{"migration_created_at", `BIGINT NOT NULL DEFAULT 0`},
+	{"migration_last_checked_at", `BIGINT NOT NULL DEFAULT 0`},
+	{"migration_error", `TEXT NOT NULL DEFAULT ''`},
 }
 
 type QueueEntry struct {
@@ -108,7 +138,16 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			installation_id BIGINT NOT NULL,
 			default_branch TEXT NOT NULL,
 			default_branch_sha TEXT NOT NULL DEFAULT '',
-			updated_at BIGINT NOT NULL
+			updated_at BIGINT NOT NULL,
+			migration_state TEXT NOT NULL DEFAULT '',
+			migration_pr_number BIGINT NOT NULL DEFAULT 0,
+			migration_pr_url TEXT NOT NULL DEFAULT '',
+			migration_branch TEXT NOT NULL DEFAULT '',
+			migration_legacy_sha TEXT NOT NULL DEFAULT '',
+			migration_next_attempt_at BIGINT NOT NULL DEFAULT 0,
+			migration_created_at BIGINT NOT NULL DEFAULT 0,
+			migration_last_checked_at BIGINT NOT NULL DEFAULT 0,
+			migration_error TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE TABLE IF NOT EXISTS queue_entries (
 			repo TEXT NOT NULL,
@@ -166,6 +205,52 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("create schema: %w", err)
+		}
+	}
+	if err := s.ensureRepoMigrationColumns(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ensureRepoMigrationColumns(ctx context.Context) error {
+	existing := make(map[string]bool)
+	var rows *sql.Rows
+	var err error
+	if s.driver == "postgres" {
+		rows, err = s.db.QueryContext(ctx, `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'repos'`)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `PRAGMA table_info(repos)`)
+	}
+	if err != nil {
+		return fmt.Errorf("inspect repos columns: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name string
+		if s.driver == "postgres" {
+			if err := rows.Scan(&name); err != nil {
+				return fmt.Errorf("scan repos column: %w", err)
+			}
+		} else {
+			var cid, notNull, pk int
+			var columnType string
+			var defaultValue sql.NullString
+			if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+				return fmt.Errorf("scan repos column: %w", err)
+			}
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate repos columns: %w", err)
+	}
+	for _, col := range repoMigrationColumns {
+		if existing[col.name] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE repos ADD COLUMN %s %s`, col.name, col.ddl)); err != nil {
+			return fmt.Errorf("add repos column %s: %w", col.name, err)
 		}
 	}
 	return nil
@@ -232,7 +317,7 @@ func (s *Store) UpdateRepoDefaultBranchSHA(ctx context.Context, fullName, sha st
 func (s *Store) GetRepo(ctx context.Context, fullName string) (*Repo, error) {
 	var r Repo
 	err := s.db.GetContext(ctx, &r, s.rebind(
-		`SELECT repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at FROM repos WHERE repo = ?`,
+		`SELECT `+repoColumns+` FROM repos WHERE repo = ?`,
 	), fullName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -245,7 +330,7 @@ func (s *Store) GetRepo(ctx context.Context, fullName string) (*Repo, error) {
 
 func (s *Store) ListRepos(ctx context.Context) ([]Repo, error) {
 	var repos []Repo
-	err := s.db.SelectContext(ctx, &repos, `SELECT repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at FROM repos`)
+	err := s.db.SelectContext(ctx, &repos, `SELECT `+repoColumns+` FROM repos`)
 	if err != nil {
 		return nil, fmt.Errorf("list repos: %w", err)
 	}
@@ -255,12 +340,64 @@ func (s *Store) ListRepos(ctx context.Context) ([]Repo, error) {
 func (s *Store) ListIdleRepos(ctx context.Context, cutoff int64) ([]Repo, error) {
 	var repos []Repo
 	err := s.db.SelectContext(ctx, &repos, s.rebind(
-		`SELECT repo, owner, name, installation_id, default_branch, default_branch_sha, updated_at FROM repos WHERE updated_at <= ?`,
+		`SELECT `+repoColumns+` FROM repos WHERE updated_at <= ?`,
 	), cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("list idle repos: %w", err)
 	}
 	return repos, nil
+}
+
+func (s *Store) UpdateRepoMigration(ctx context.Context, r Repo) error {
+	_, err := s.db.ExecContext(ctx, s.rebind(
+		`UPDATE repos SET
+		   migration_state = ?, migration_pr_number = ?, migration_pr_url = ?, migration_branch = ?,
+		   migration_legacy_sha = ?, migration_next_attempt_at = ?, migration_created_at = ?,
+		   migration_last_checked_at = ?, migration_error = ?
+		 WHERE repo = ?`,
+	), r.MigrationState, r.MigrationPRNumber, r.MigrationPRURL, r.MigrationBranch,
+		r.MigrationLegacySHA, r.MigrationNextAttemptAt, r.MigrationCreatedAt,
+		r.MigrationLastCheckedAt, r.MigrationError, r.FullName)
+	if err != nil {
+		return fmt.Errorf("update repo migration: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ListReposForMigrationCreate(ctx context.Context) ([]Repo, error) {
+	var repos []Repo
+	err := s.db.SelectContext(ctx, &repos, `SELECT `+repoColumns+` FROM repos
+		 WHERE migration_state IN ('', 'not_created', 'creating')
+		 ORDER BY repo`)
+	if err != nil {
+		return nil, fmt.Errorf("list repos for migration create: %w", err)
+	}
+	return repos, nil
+}
+
+func (s *Store) ListReposDueForMigrationCheck(ctx context.Context, now int64, limit int) ([]Repo, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	var repos []Repo
+	err := s.db.SelectContext(ctx, &repos, s.rebind(
+		`SELECT `+repoColumns+` FROM repos
+		 WHERE migration_state = 'open' AND migration_next_attempt_at <= ?
+		 ORDER BY migration_next_attempt_at, repo LIMIT ?`,
+	), now, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list repos due for migration check: %w", err)
+	}
+	return repos, nil
+}
+
+func (s *Store) LatestMigrationCreatedAt(ctx context.Context) (int64, error) {
+	var latest int64
+	err := s.db.GetContext(ctx, &latest, `SELECT COALESCE(MAX(migration_created_at), 0) FROM repos`)
+	if err != nil {
+		return 0, fmt.Errorf("latest migration created at: %w", err)
+	}
+	return latest, nil
 }
 
 func (s *Store) TouchRepo(ctx context.Context, fullName string) error {

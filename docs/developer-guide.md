@@ -71,7 +71,7 @@ internal/
      - 求值所有规则（`rules.EvaluateRules` 生成结果树）；
      - 如果 PR 修改了 `.github/maintenance-bot.yaml`，用 `rules.ParseConfig` 校验 head 上的新配置文件并更新 `Configuration` check run；配置非法时阻止入队/合并；
      - 创建/更新名为 `Summary` 的 check run，把每条规则和每个条件的匹配情况写进 check 详情页；
-     - 直接请求分支 rules API 原始 JSON，解析 `allowed_merge_methods` / `required_approving_review_count` / code owner / required reviewers / review thread resolution / required status checks / `require_extra_approval_for_unattributed_changes`（带 30 秒内存缓存，权限不足时回退为空要求）；
+     - 读取仓库 `allow_merge_commit` / `allow_squash_merge` / `allow_rebase_merge`，并直接请求分支 rules API 原始 JSON，解析 `allowed_merge_methods` / `required_approving_review_count` / code owner / required reviewers / review thread resolution / required status checks / `require_extra_approval_for_unattributed_changes`（两者合并方式取交集；带 30 秒内存缓存，权限不足时降级）；
      - 执行 label action；
      - draft、配置非法或 ruleset 要求不满足时阻止入队/合并（已入队的会移除并更新 `Merge Queue` check）；否则入队 queue 或直接 merge，并更新 `Merge Queue` check 状态；
      - 若 `queue_blocks` 存在同一 head SHA 的失败记录，则跳过自动重新入队并在 `Merge Queue` check 显示 `Blocked`，直到新 commit、该 PR 的事件或手动 `requeue`；
@@ -102,11 +102,11 @@ maintenance-bot run --repo owner/name --pr 123
 `main.go` 支持 `migrate` 子命令，用个人 GitHub token 将默认分支上的 `.github/mergify.yml` 转换为 `.github/maintenance-bot.yaml` 并创建 PR：
 
 ```sh
-maintenance-bot migrate --repo owner/name [--branch maintenance-bot/migrate-config] [--dry-run]
+maintenance-bot migrate --repo owner/name [--branch ci/maintenance-bot-migrate-config] [--dry-run]
 ```
 
 - `internal/migrate/migrate.go` 定义旧配置结构（yaml KnownFields 严格解析），把旧字段、运算符、逻辑组合和 action 映射成新配置结构，输出前调用 `rules.ParseConfig` 校验；
-- `internal/bot/migrate.go` 负责检查目标文件/分支是否已存在、读取旧配置、创建迁移分支、提交新配置文件并创建 PR；`--dry-run` 只返回转换结果；
+- `internal/bot/migrate.go` 负责检查目标文件/分支是否已存在、读取旧配置、创建迁移分支、提交新配置文件、删除旧 `.github/mergify.yml` 并创建 PR；`--dry-run` 只返回转换结果；
 - 测试覆盖典型配置、正则/锚点转换、未知字段/action 报错、dry-run 以及创建 PR 的 GitHub API 调用流程。
 
 ## 规则引擎（`internal/rules`）
@@ -124,15 +124,18 @@ type Condition interface {
 - `NotCondition` 包装单个子条件；
 - 叶子节点：
   - `boolCondition`：`conflict` / `draft` / `merged` / `closed`；
-  - `comparisonCondition`：数值计数、字符串、`label`、`created-at` 的比较/正则/glob；
+  - `comparisonCondition`：数值计数、字符串字段、`created-at` 的比较/正则/glob；
+  - `membershipCondition`：列表字段（`labels`、`approved-by`、`changes-requested-by`）的 `contains`/`matches`/`glob` 函数式条件；
   - `checkCondition`：check 状态判断。
 - YAML 解析流程：`ParseConditionList` 把列表作为隐式 AND；map 的 `and`/`or`/`not` 递归构造成组合节点；字符串条件由 `parseConditionString` 解析成叶子节点。
 - 运算符语义：
   - `==`/`!=`：字符串或数值相等；
-  - `>`/`>=`/`<`/`<=`：数值或 `created-at` 的年龄比较（`created-at > 24h ago` 表示年龄大于 24h）；
-  - `=~`/`!~`：Go RE2 正则，编译时包成 `^(?:...)$` 实现整串匹配；
-  - `=*`/`!*`：glob 编译成锚定正则（`*`→`.*`、`?`→`.`、其余 quote）；
-  - `!~`/`!*` 在解析时转换成 `NotCondition`；
+  - `>`/`>=`/`<`/`<=`：数值比较或 `created-at` 的时间点比较（与 `now - duration` 比较；`created-at > 24h ago` 表示 PR 在最近 24h 内创建）；
+  - `=~`：Go RE2 正则，编译时包成 `^(?:...)$` 实现整串匹配；
+  - `=*`：glob 编译成锚定正则（`*`→`.*`、`?`→`.`、其余 quote）；
+  - 列表字段不使用运算符：`contains(field, "value")` 判断成员，`matches(field, "regex")` / `glob(field, "pattern")` 对任意成员做整串正则 / glob 匹配，由 `parseMembershipCondition` 解析成 `membershipCondition`；
+  - 取反使用函数式 `not(...)` 语法，解析成 `NotCondition`；不再支持 `!~` / `!*`，标量字段的 `!=` 仍保留；
+  - 函数式字符串 `not(expr)` / `and([...])` / `or([...])` / `contains(...)` / `matches(...)` / `glob(...)` 由 `parseConditionString` 解析，`Condition.String()` 输出对应的函数式字符串；
 - `PRState` 是不可变快照，求值期间不会调用 GitHub API；所有 check、review、review thread 数据在求值前一次性抓取。
 
 ### 配置解析
@@ -147,8 +150,15 @@ type Condition interface {
   - `CompareCommits(baseSHA, headSHA)` 得到 `BehindBy` 作为 `CommitsBehind`；
   - `ListReviews` 按用户取最新非 `COMMENTED` 状态，得到批准者列表 `ApprovedBy` 和 request changes 者列表 `ChangesRequestedBy`；计数条件直接比较列表长度；
   - `ListCheckRunsForRef`（分页上限）保留每个 name 的所有 check run 状态；再合并 `ListStatuses`（每个 context 最新一条，已被 check run 覆盖的同名 context 不重复加入）；
-  - `PRState.AllChecks` 保存同名多状态，`check-success` 等条件按“同名结果中任意一个匹配即满足”求值，与 Mergify 行为一致；
+  - `PRState.AllChecks` 保存同名多状态；`check[<name>] == <state>` 条件按“同名结果中任意一个匹配即满足”求值，`!=` 表示所有同名结果都不匹配该状态，与 Mergify 行为一致；
   - 配置需要时通过 GitHub GraphQL 查询 `reviewThreads` 未解决数量（分页上限）。
+
+## 自动迁移（`migration.go` / `store`）
+
+- `RunMigrationScheduler` 每分钟调用 `RunMigrationTick`，按 `sha256(owner/repo + ":4323") % MIGRATION_WEEKS` 实时计算确定性的周日迁移时间（`MIGRATION_START` 起，默认 `2026-12-20`、20 周，UTC 小时槽位分散）；默认 20 周调度通过 `migrationNameSalts` 在哈希函数内为 4 个已知仓库使用固定盐值，使当前集合分布为 3~4 个/周。未尝试过的仓库不写入调度时间，`migration_next_attempt_at` 只保存重试/租约/PR 刷新时间。
+- 到期仓库在仓库锁内通过 App installation token 创建迁移分支、转换/校验配置、删除旧 `.github/mergify.yml` 并创建 PR；分支优先 `ci/maintenance-bot-migrate-config`，冲突时回退 `maintenance-bot/migrate-config`。
+- 状态保存在 `repos.migration_*`：`not_created` / `creating` / `open` / `merged` / `closed` / `failed` / `skipped`；`open` 定期刷新，`merged`/`closed`/`failed`/`skipped` 为终态，用户关闭的 PR 不会自动重建，配置转换等永久错误进入 `failed`，权限/临时 GitHub 错误回到 `not_created` 并按 1 小时重试。
+- 旧数据库在 `Open` 时通过 `ensureRepoMigrationColumns` 幂等补齐缺失列（SQLite/PostgreSQL 均适用）。
 
 ## Action 执行与队列状态机（`engine.go`）
 
@@ -165,7 +175,7 @@ type Condition interface {
   - 查找该队列的匹配规则：
     - closed/draft/冲突 → 出队；
     - `CommitsBehind > 0` → `UpdateBranch` 把 base 合并进 head，然后返回等待新 CI；失败则出队并更新 `Merge Queue` check；
-    - mergeable 且条件满足 → 解析队列规则 `merge_method`（为空时使用 branch ruleset 允许的方法）并合并；合并成功清理 `queued_label`，永久合并失败出队并记录原因，临时 GitHub 错误保留队列项并返回错误让 worker 重试；
+    - mergeable 且条件满足 → 解析队列规则 `merge_method`（为空时使用仓库设置与 branch ruleset 交集允许的方法）并合并；合并成功清理 `queued_label`，永久合并失败出队并记录原因，临时 GitHub 错误保留队列项并返回错误让 worker 重试；
     - 条件不满足：若引用的 check 有 failure → 出队；若 pending/missing → 更新 `Merge Queue` check 并等待；否则（确定不满足）→ 出队；
   - 出队时删除队列表记录、移除 `queued_label`、添加 `dequeued_label`，并更新 `Merge Queue` check 的原因；只有确定性失败（draft、配置非法、ruleset 不满足、check 失败、merge method 不合法、永久 4xx）写入 `queue_blocks`；冲突、时间/条件不满足、临时 5xx/网络错误不写永久 block，下一次扫描可重新尝试；
   - 每轮最多迭代 50 次，避免异常情况下无限循环。

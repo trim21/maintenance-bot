@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -16,6 +17,80 @@ func openTestStore(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+func TestOpenAddsRepoMigrationColumns(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "old.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, `CREATE TABLE repos (
+		repo TEXT PRIMARY KEY,
+		owner TEXT NOT NULL,
+		name TEXT NOT NULL,
+		installation_id BIGINT NOT NULL,
+		default_branch TEXT NOT NULL,
+		default_branch_sha TEXT NOT NULL DEFAULT '',
+		updated_at BIGINT NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, `INSERT INTO repos (repo, owner, name, installation_id, default_branch, updated_at) VALUES ('o/r', 'o', 'r', 7, 'master', 10)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open old schema: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	repo, err := st.GetRepo(ctx, "o/r")
+	if err != nil {
+		t.Fatalf("GetRepo: %v", err)
+	}
+	repo.MigrationState = "not_created"
+	repo.MigrationPRNumber = 12
+	repo.MigrationPRURL = "https://github.com/o/r/pull/12"
+	repo.MigrationBranch = "ci/maintenance-bot-migrate-config"
+	repo.MigrationLegacySHA = "legacy-sha"
+	repo.MigrationNextAttemptAt = 100
+	repo.MigrationCreatedAt = 90
+	repo.MigrationLastCheckedAt = 95
+	repo.MigrationError = "retry later"
+	if err := st.UpdateRepoMigration(ctx, *repo); err != nil {
+		t.Fatalf("UpdateRepoMigration: %v", err)
+	}
+	got, err := st.GetRepo(ctx, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MigrationState != "not_created" || got.MigrationPRNumber != 12 || got.MigrationPRURL != repo.MigrationPRURL ||
+		got.MigrationBranch != repo.MigrationBranch || got.MigrationLegacySHA != "legacy-sha" ||
+		got.MigrationNextAttemptAt != 100 || got.MigrationCreatedAt != 90 || got.MigrationLastCheckedAt != 95 ||
+		got.MigrationError != "retry later" {
+		t.Fatalf("migration fields = %+v", got)
+	}
+	due, err := st.ListReposForMigrationCreate(ctx)
+	if err != nil || len(due) != 1 || due[0].FullName != "o/r" {
+		t.Fatalf("create candidates = %+v, %v", due, err)
+	}
+	if latest, err := st.LatestMigrationCreatedAt(ctx); err != nil || latest != 90 {
+		t.Fatalf("latest created = %d, %v", latest, err)
+	}
+	got.MigrationState = "open"
+	got.MigrationNextAttemptAt = 200
+	if err := st.UpdateRepoMigration(ctx, *got); err != nil {
+		t.Fatal(err)
+	}
+	checks, err := st.ListReposDueForMigrationCheck(ctx, 200, 10)
+	if err != nil || len(checks) != 1 || checks[0].MigrationPRNumber != 12 {
+		t.Fatalf("due check = %+v, %v", checks, err)
+	}
 }
 
 func TestRepoAndQueueStore(t *testing.T) {

@@ -31,7 +31,7 @@ func (c *AndCondition) Evaluate(st *PRState) bool {
 }
 
 func (c *AndCondition) String() string {
-	return "and(" + joinConditions(c.Children) + ")"
+	return "and(" + renderConditionList(c.Children) + ")"
 }
 
 type OrCondition struct {
@@ -48,7 +48,7 @@ func (c *OrCondition) Evaluate(st *PRState) bool {
 }
 
 func (c *OrCondition) String() string {
-	return "or(" + joinConditions(c.Children) + ")"
+	return "or(" + renderConditionList(c.Children) + ")"
 }
 
 type NotCondition struct {
@@ -60,15 +60,24 @@ func (c *NotCondition) Evaluate(st *PRState) bool {
 }
 
 func (c *NotCondition) String() string {
-	return "not(" + c.Child.String() + ")"
+	return "not(" + renderConditionArgument(c.Child) + ")"
 }
 
-func joinConditions(cs []Condition) string {
+func renderConditionList(cs []Condition) string {
 	parts := make([]string, len(cs))
 	for i, c := range cs {
-		parts[i] = c.String()
+		parts[i] = renderConditionArgument(c)
 	}
-	return strings.Join(parts, ", ")
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+func renderConditionArgument(c Condition) string {
+	switch c.(type) {
+	case *AndCondition, *OrCondition, *NotCondition, *membershipCondition:
+		return c.String()
+	default:
+		return strconv.Quote(c.String())
+	}
 }
 
 type boolCondition struct {
@@ -98,10 +107,9 @@ type comparisonCondition struct {
 	op    string
 	value string
 
-	intValue  int64
-	duration  time.Duration
-	regex     *regexp.Regexp
-	labelName string
+	intValue int64
+	duration time.Duration
+	regex    *regexp.Regexp
 }
 
 func (c *comparisonCondition) Evaluate(st *PRState) bool {
@@ -114,38 +122,12 @@ func (c *comparisonCondition) Evaluate(st *PRState) bool {
 		return compareInt(int64(len(st.ChangesRequestedBy)), c.op, c.intValue)
 	case "review-threads-unresolved":
 		return compareInt(int64(st.UnresolvedThreads), c.op, c.intValue)
-	case "approved-by":
-		return matchList(st.ApprovedBy, c.op, c.value, c.regex)
-	case "changes-requested-by":
-		return matchList(st.ChangesRequestedBy, c.op, c.value, c.regex)
 	case "created-at":
 		now := st.Now
 		if now.IsZero() {
 			now = time.Now()
 		}
-		return compareDuration(now.Sub(st.CreatedAt), c.op, c.duration)
-	case "label":
-		has := st.Labels[c.labelName]
-		switch c.op {
-		case "==":
-			return has
-		case "!=":
-			return !has
-		case "=~", "=*":
-			if c.regex == nil {
-				return false
-			}
-			if c.regex.MatchString(c.labelName) && has {
-				return true
-			}
-			for name := range st.Labels {
-				if c.regex.MatchString(name) {
-					return true
-				}
-			}
-			return false
-		}
-		return false
+		return compareTime(st.CreatedAt, c.op, now.Add(-c.duration))
 	case "base":
 		return compareString(st.BaseBranch, c.op, c.value, c.regex)
 	case "head":
@@ -176,47 +158,20 @@ func compareInt(actual int64, op string, want int64) bool {
 	return false
 }
 
-func compareDuration(age time.Duration, op string, want time.Duration) bool {
+func compareTime(t time.Time, op string, threshold time.Time) bool {
 	switch op {
 	case "==":
-		return age == want
+		return t.Equal(threshold)
 	case "!=":
-		return age != want
+		return !t.Equal(threshold)
 	case ">":
-		return age > want
+		return t.After(threshold)
 	case ">=":
-		return age >= want
+		return t.After(threshold) || t.Equal(threshold)
 	case "<":
-		return age < want
+		return t.Before(threshold)
 	case "<=":
-		return age <= want
-	}
-	return false
-}
-
-func matchList(values []string, op, want string, re *regexp.Regexp) bool {
-	switch op {
-	case "==":
-		for _, v := range values {
-			if v == want {
-				return true
-			}
-		}
-		return false
-	case "!=":
-		for _, v := range values {
-			if v == want {
-				return false
-			}
-		}
-		return true
-	case "=~", "=*":
-		for _, v := range values {
-			if re != nil && re.MatchString(v) {
-				return true
-			}
-		}
-		return false
+		return t.Before(threshold) || t.Equal(threshold)
 	}
 	return false
 }
@@ -238,28 +193,86 @@ func (c *comparisonCondition) String() string {
 }
 
 type checkCondition struct {
-	kind string
-	name string
+	name  string
+	state CheckState
 }
 
 func (c *checkCondition) Evaluate(st *PRState) bool {
-	switch c.kind {
-	case "check-success":
-		return st.HasCheckState(c.name, CheckSuccess)
-	case "check-failure":
-		return st.HasCheckState(c.name, CheckFailure)
-	case "check-neutral":
-		return st.HasCheckState(c.name, CheckNeutral)
-	case "check-skipped":
-		return st.HasCheckState(c.name, CheckSkipped)
-	case "check-pending":
-		return st.HasCheckState(c.name, CheckPending)
+	return st.HasCheckState(c.name, c.state)
+}
+
+var simpleCheckNameRegexp = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func formatCheckName(name string) string {
+	if simpleCheckNameRegexp.MatchString(name) {
+		return name
+	}
+	return strconv.Quote(name)
+}
+
+func (c *checkCondition) String() string {
+	return "check[" + formatCheckName(c.name) + "] == " + string(c.state)
+}
+
+func isListField(field string) bool {
+	switch field {
+	case "labels", "approved-by", "changes-requested-by":
+		return true
 	}
 	return false
 }
 
-func (c *checkCondition) String() string {
-	return c.kind + " == " + c.name
+type membershipCondition struct {
+	field string
+	op    string
+	value string
+
+	regex *regexp.Regexp
+}
+
+func (c *membershipCondition) values(st *PRState) []string {
+	switch c.field {
+	case "labels":
+		names := make([]string, 0, len(st.Labels))
+		for name, present := range st.Labels {
+			if present {
+				names = append(names, name)
+			}
+		}
+		return names
+	case "approved-by":
+		return st.ApprovedBy
+	case "changes-requested-by":
+		return st.ChangesRequestedBy
+	}
+	return nil
+}
+
+func (c *membershipCondition) Evaluate(st *PRState) bool {
+	for _, value := range c.values(st) {
+		switch c.op {
+		case "==":
+			if value == c.value {
+				return true
+			}
+		case "=~", "=*":
+			if c.regex != nil && c.regex.MatchString(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *membershipCondition) String() string {
+	name := "contains"
+	switch c.op {
+	case "=~":
+		name = "matches"
+	case "=*":
+		name = "glob"
+	}
+	return fmt.Sprintf("%s(%s, %s)", name, c.field, strconv.Quote(c.value))
 }
 
 // ParseConditionList parses a YAML list of conditions as an implicit AND.
@@ -349,13 +362,44 @@ func parseComposite(key string, val any, depth int) (Condition, error) {
 }
 
 var (
-	leafConditionRegexp = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9-]*)\s*(==|!=|>=|<=|=~|!~|=\*|!\*|>|<)\s*(.+)$`)
+	functionalConditionRegexp = regexp.MustCompile(`^(and|or|not)\s*\(`)
+	membershipConditionRegexp = regexp.MustCompile(`^(contains|matches|glob)\s*\(`)
+	leafConditionRegexp       = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9-]*)\s*(==|!=|>=|<=|=~|=\*|>|<)\s*(.+)$`)
+	checkConditionRegexp      = regexp.MustCompile("^check\\[((?:\"(?:[^\"\\\\]|\\\\.)*\")|(?:'(?:[^'\\\\]|\\\\.)*')|(?:\\x60[^\\x60]*\\x60)|(?:[^\\]]+))\\]\\s*(==|!=)\\s*(.+)$")
 )
 
+func parseCheckState(raw string) (CheckState, bool) {
+	switch CheckState(strings.ToLower(raw)) {
+	case CheckSuccess:
+		return CheckSuccess, true
+	case CheckFailure:
+		return CheckFailure, true
+	case CheckNeutral:
+		return CheckNeutral, true
+	case CheckSkipped:
+		return CheckSkipped, true
+	case CheckPending:
+		return CheckPending, true
+	case CheckMissing:
+		return CheckMissing, true
+	default:
+		return "", false
+	}
+}
+
 func parseConditionString(raw string, depth int) (Condition, error) {
+	if depth > maxConditionDepth {
+		return nil, fmt.Errorf("condition nesting exceeds %d", maxConditionDepth)
+	}
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return nil, fmt.Errorf("empty condition")
+	}
+	if m := functionalConditionRegexp.FindStringSubmatch(s); m != nil {
+		return parseFunctionalCondition(m[1], s, depth, raw)
+	}
+	if m := membershipConditionRegexp.FindStringSubmatch(s); m != nil {
+		return parseMembershipCondition(m[1], s, raw)
 	}
 	// Logical shorthand: "not conflict".
 	if strings.HasPrefix(s, "not ") {
@@ -364,6 +408,22 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 			return nil, err
 		}
 		return &NotCondition{Child: inner}, nil
+	}
+
+	if m := checkConditionRegexp.FindStringSubmatch(s); m != nil {
+		name := strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(m[1])))
+		if name == "" {
+			return nil, fmt.Errorf("condition %q: empty check name", raw)
+		}
+		state, ok := parseCheckState(strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(m[3]))))
+		if !ok {
+			return nil, fmt.Errorf("condition %q: invalid check state %q", raw, strings.TrimSpace(m[3]))
+		}
+		cond := Condition(&checkCondition{name: name, state: state})
+		if m[2] == "!=" {
+			cond = &NotCondition{Child: cond}
+		}
+		return cond, nil
 	}
 
 	m := leafConditionRegexp.FindStringSubmatch(s)
@@ -384,16 +444,6 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 	}
 	value = stripOptionalQuotes(value)
 
-	negate := false
-	switch op {
-	case "!~":
-		op = "=~"
-		negate = true
-	case "!*":
-		op = "=*"
-		negate = true
-	}
-
 	var cond Condition
 	var err error
 
@@ -408,20 +458,6 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 			return nil, fmt.Errorf("condition %q: invalid integer %q", raw, value)
 		}
 		cond = &comparisonCondition{field: field, op: op, value: value, intValue: n}
-	case "approved-by", "changes-requested-by":
-		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
-			return nil, fmt.Errorf("condition %q: invalid list operator %q", raw, op)
-		}
-		c := &comparisonCondition{field: field, op: op, value: value}
-		if op == "=~" || op == "=*" {
-			var re *regexp.Regexp
-			re, err = compilePattern(op, value)
-			if err != nil {
-				return nil, fmt.Errorf("condition %q: %w", raw, err)
-			}
-			c.regex = re
-		}
-		cond = c
 	case "created-at":
 		if !strings.HasSuffix(value, " ago") {
 			return nil, fmt.Errorf("condition %q: created-at only supports '<duration> ago'", raw)
@@ -435,29 +471,6 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 			return nil, fmt.Errorf("condition %q: invalid date operator %q", raw, op)
 		}
 		cond = &comparisonCondition{field: field, op: op, value: value, duration: dur}
-	case "check-success", "check-failure", "check-neutral", "check-skipped", "check-pending":
-		switch op {
-		case "==":
-			cond = &checkCondition{kind: field, name: value}
-		case "!=":
-			cond = &NotCondition{Child: &checkCondition{kind: field, name: value}}
-		default:
-			return nil, fmt.Errorf("condition %q: check condition does not support operator %q", raw, op)
-		}
-	case "label":
-		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
-			return nil, fmt.Errorf("condition %q: invalid label operator %q", raw, op)
-		}
-		c := &comparisonCondition{field: field, op: op, value: value, labelName: value}
-		if op == "=~" || op == "=*" {
-			var re *regexp.Regexp
-			re, err = compilePattern(op, value)
-			if err != nil {
-				return nil, fmt.Errorf("condition %q: %w", raw, err)
-			}
-			c.regex = re
-		}
-		cond = c
 	case "base", "head", "author", "title":
 		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
 			return nil, fmt.Errorf("condition %q: invalid string operator %q", raw, op)
@@ -475,10 +488,258 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 	default:
 		return nil, fmt.Errorf("condition %q: unknown field %q", raw, field)
 	}
-	if negate {
-		cond = &NotCondition{Child: cond}
-	}
 	return cond, nil
+}
+
+func parseMembershipCondition(name, s, raw string) (Condition, error) {
+	open := strings.IndexByte(s, '(')
+	close, err := findMatchingParen(s, open)
+	if err != nil {
+		return nil, fmt.Errorf("condition %q: %w", raw, err)
+	}
+	if strings.TrimSpace(s[close+1:]) != "" {
+		return nil, fmt.Errorf("condition %q: unexpected trailing input after %s(...)", raw, name)
+	}
+	parts := splitTopLevel(strings.TrimSpace(s[open+1:close]), ',')
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("condition %q: %s() requires exactly 2 arguments", raw, name)
+	}
+	field := strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(parts[0])))
+	if !isListField(field) {
+		return nil, fmt.Errorf("condition %q: unknown list field %q", raw, field)
+	}
+	value := stripOptionalQuotes(strings.TrimSpace(parts[1]))
+	if value == "" {
+		return nil, fmt.Errorf("condition %q: empty value", raw)
+	}
+	c := &membershipCondition{field: field, value: value}
+	switch name {
+	case "contains":
+		c.op = "=="
+	case "matches":
+		c.op = "=~"
+	case "glob":
+		c.op = "=*"
+	}
+	if c.op != "==" {
+		c.regex, err = compilePattern(c.op, value)
+		if err != nil {
+			return nil, fmt.Errorf("condition %q: %w", raw, err)
+		}
+	}
+	return c, nil
+}
+
+func parseFunctionalCondition(name, s string, depth int, raw string) (Condition, error) {
+	open := strings.IndexByte(s, '(')
+	close, err := findMatchingParen(s, open)
+	if err != nil {
+		return nil, fmt.Errorf("condition %q: %w", raw, err)
+	}
+	if strings.TrimSpace(s[close+1:]) != "" {
+		return nil, fmt.Errorf("condition %q: unexpected trailing input after %s(...)", raw, name)
+	}
+	body := strings.TrimSpace(s[open+1 : close])
+	switch name {
+	case "not":
+		if body == "" {
+			return nil, fmt.Errorf("condition %q: not() requires a condition", raw)
+		}
+		child, err := parseFunctionalArgument(body, depth+1, raw)
+		if err != nil {
+			return nil, err
+		}
+		return &NotCondition{Child: child}, nil
+	case "and", "or":
+		children, err := parseFunctionalArgs(body, depth, raw)
+		if err != nil {
+			return nil, err
+		}
+		if name == "and" {
+			return &AndCondition{Children: children}, nil
+		}
+		return &OrCondition{Children: children}, nil
+	default:
+		return nil, fmt.Errorf("condition %q: unknown function %q", raw, name)
+	}
+}
+
+func parseFunctionalArgs(body string, depth int, raw string) ([]Condition, error) {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return nil, fmt.Errorf("condition %q: %s() requires conditions", raw, "and/or")
+	}
+	if strings.HasPrefix(body, "[") {
+		end, err := findMatchingBracket(body, 0)
+		if err != nil {
+			return nil, fmt.Errorf("condition %q: %w", raw, err)
+		}
+		if strings.TrimSpace(body[end+1:]) != "" {
+			return nil, fmt.Errorf("condition %q: unexpected trailing input after list", raw)
+		}
+		body = strings.TrimSpace(body[1:end])
+		if body == "" {
+			return []Condition{}, nil
+		}
+	}
+	parts := splitTopLevel(body, ',')
+	children := make([]Condition, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, fmt.Errorf("condition %q: empty condition argument", raw)
+		}
+		child, err := parseFunctionalArgument(part, depth+1, raw)
+		if err != nil {
+			return nil, err
+		}
+		children = append(children, child)
+	}
+	return children, nil
+}
+
+func parseFunctionalArgument(raw string, depth int, wholeRaw string) (Condition, error) {
+	arg := strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(raw)))
+	if arg == "" {
+		return nil, fmt.Errorf("condition %q: empty condition argument", wholeRaw)
+	}
+	return parseConditionString(arg, depth)
+}
+
+func findMatchingParen(s string, open int) (int, error) {
+	if open < 0 || open >= len(s) || s[open] != '(' {
+		return 0, fmt.Errorf("missing '('")
+	}
+	depth := 0
+	bracketDepth := 0
+	var quote byte
+	escaped := false
+	for i := open; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' && quote != '`' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'', '`':
+			quote = ch
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		case '(':
+			if bracketDepth == 0 {
+				depth++
+			}
+		case ')':
+			if bracketDepth == 0 {
+				depth--
+				if depth == 0 {
+					return i, nil
+				}
+			}
+		}
+	}
+	return 0, fmt.Errorf("unbalanced parentheses")
+}
+
+func findMatchingBracket(s string, open int) (int, error) {
+	if open < 0 || open >= len(s) || s[open] != '[' {
+		return 0, fmt.Errorf("missing '['")
+	}
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := open; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' && quote != '`' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'', '`':
+			quote = ch
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return i, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("unbalanced brackets")
+}
+
+func splitTopLevel(s string, sep byte) []string {
+	var parts []string
+	start := 0
+	parenDepth := 0
+	bracketDepth := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' && quote != '`' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'', '`':
+			quote = ch
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		case sep:
+			if parenDepth == 0 && bracketDepth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
 }
 
 func stripOptionalQuotes(value string) string {

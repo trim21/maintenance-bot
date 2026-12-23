@@ -74,12 +74,12 @@ func TestConvertTypicalConfig(t *testing.T) {
 	for _, want := range []string{
 		"commits-behind == 0",
 		"approved-count >= 1",
-		"label == ci:auto-merge",
+		`contains(labels, "ci:auto-merge")`,
 		"head =* renovate/lockfile-maintenance-*",
 		"review-threads-unresolved == 0",
-		"check-success == test-checks",
+		"check[test-checks] == success",
 		"not:",
-		"check-failure == lint",
+		"check[lint] == failure",
 		"queue:",
 		"name: default",
 		"merge:",
@@ -91,7 +91,7 @@ func TestConvertTypicalConfig(t *testing.T) {
 			t.Fatalf("converted config missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "#commits-behind") || strings.Contains(text, "head*=") || strings.Contains(text, "check-success=") {
+	if strings.Contains(text, "#commits-behind") || strings.Contains(text, "head*=") || strings.Contains(text, "check-success") {
 		t.Fatalf("converted config still contains legacy syntax:\n%s", text)
 	}
 }
@@ -141,6 +141,13 @@ pull_request_rules:
 	if len(cfg.PullRequestRules) != 3 {
 		t.Fatalf("rules = %d, want 3", len(cfg.PullRequestRules))
 	}
+	for _, want := range []string{
+		`not(contains(labels, "waiting-approval"))`,
+	} {
+		if !strings.Contains(string(converted), want) {
+			t.Fatalf("converted config missing %q:\n%s", want, converted)
+		}
+	}
 	now := time.Now()
 	st := &rules.PRState{
 		Title:              "Fix [WIP] feature",
@@ -159,6 +166,51 @@ pull_request_rules:
 	}
 	if _, err := rules.ParseConfig(converted); err != nil {
 		t.Fatalf("converted config did not pass rules.ParseConfig: %v", err)
+	}
+}
+
+func TestConvertListConditionPatterns(t *testing.T) {
+	legacy := `
+pull_request_rules:
+  - name: patterns
+    conditions:
+      - 'label~=ci:.*'
+      - 'label*=ci:*'
+      - 'label="needs review"'
+      - 'approved-reviews-by=alice'
+      - 'changes-requested-reviews-by!=bob'
+    actions:
+      label:
+        toggle:
+          - wip
+`
+	converted, err := Convert([]byte(legacy))
+	if err != nil {
+		t.Fatalf("Convert: %v", err)
+	}
+	text := string(converted)
+	for _, want := range []string{
+		`matches(labels, ".*ci:.*.*")`,
+		`glob(labels, "ci:*")`,
+		`contains(labels, "needs review")`,
+		`contains(approved-by, "alice")`,
+		`not(contains(changes-requested-by, "bob"))`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("converted config missing %q:\n%s", want, text)
+		}
+	}
+	cfg, err := rules.ParseConfig(converted)
+	if err != nil {
+		t.Fatalf("converted config invalid: %v\n%s", err, converted)
+	}
+	st := &rules.PRState{
+		Labels:             map[string]bool{"ci:auto-merge": true, "needs review": true},
+		ApprovedBy:         []string{"alice"},
+		ChangesRequestedBy: []string{"carol"},
+	}
+	if !cfg.PullRequestRules[0].Conditions.Evaluate(st) {
+		t.Fatalf("migrated list conditions should match:\n%s", converted)
 	}
 }
 

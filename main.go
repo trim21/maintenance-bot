@@ -71,6 +71,7 @@ func runServer() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go server.RunScanner(ctx)
+	go server.RunMigrationScheduler(ctx)
 	go func() {
 		log.Info().Str("addr", cfg.Addr).Msg("listening")
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

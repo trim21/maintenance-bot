@@ -483,10 +483,9 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 		req, reqErr := e.getBranchRequirements(ctx, cp.rest, repo, state.BaseBranch)
 		if reqErr != nil {
 			log.Warn().Err(reqErr).Str("repo", repo.FullName).Str("branch", state.BaseBranch).Msg("read branch requirements failed")
-		} else {
-			requirements = req
-			blockedReason = branchRequirementBlockers(state, req)
 		}
+		requirements = req
+		blockedReason = branchRequirementBlockers(state, req)
 	}
 
 	if queueAction != nil {
@@ -921,6 +920,13 @@ func (e *Engine) RescanAt(ctx context.Context, repo *store.Repo, focusPR, newCom
 	} else {
 		numbers, err := listOpenPRNumbers(ctx, cp.rest, repo.Owner, repo.Name)
 		if err != nil {
+			allowed, checkErr := repositoryAllowsPullRequests(ctx, cp.rest, repo.Owner, repo.Name)
+			if checkErr != nil {
+				log.Warn().Err(checkErr).Str("repo", repo.FullName).Msg("check repository pull request availability failed")
+			} else if !allowed {
+				log.Info().Str("repo", repo.FullName).Msg("skip rescan: repository does not allow pull requests")
+				return nil
+			}
 			return err
 		}
 		for i, number := range buildScanOrder(numbers, 0) {

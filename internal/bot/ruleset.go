@@ -89,9 +89,27 @@ func (e *Engine) getBranchRequirements(ctx context.Context, rest *github.Client,
 	}
 	e.reqMu.Unlock()
 
+	var req branchRequirements
+	repoInfo, _, repoErr := rest.Repositories.Get(ctx, repo.Owner, repo.Name)
+	if repoErr != nil {
+		log.Warn().Err(repoErr).Str("repo", repo.FullName).Msg("get repository merge settings failed")
+	} else if repoInfo != nil {
+		methods := make([]string, 0, 3)
+		if repoInfo.GetAllowMergeCommit() {
+			methods = append(methods, "merge")
+		}
+		if repoInfo.GetAllowSquashMerge() {
+			methods = append(methods, "squash")
+		}
+		if repoInfo.GetAllowRebaseMerge() {
+			methods = append(methods, "rebase")
+		}
+		req.AllowedMergeMethods = methods
+		req.HasAllowedMergeMethods = true
+	}
+
 	path := fmt.Sprintf("repos/%s/%s/rules/branches/%s", url.PathEscape(repo.Owner), url.PathEscape(repo.Name), url.PathEscape(branch))
 	rawReq, reqErr := rest.NewRequest(ctx, http.MethodGet, path, nil)
-	var req branchRequirements
 	var resp *github.Response
 	var err error
 	if reqErr != nil {
@@ -207,11 +225,14 @@ func branchRequirementBlockers(state *rules.PRState, req branchRequirements) str
 
 func resolveMergeMethod(configured string, req branchRequirements) (string, error) {
 	configured = strings.ToLower(strings.TrimSpace(configured))
-	if !req.HasAllowedMergeMethods || len(req.AllowedMergeMethods) == 0 {
+	if !req.HasAllowedMergeMethods {
 		if configured == "" {
 			return "merge", nil
 		}
 		return configured, nil
+	}
+	if len(req.AllowedMergeMethods) == 0 {
+		return "", fmt.Errorf("no merge method is allowed by repository settings and branch ruleset")
 	}
 	contains := func(method string) bool {
 		for _, allowed := range req.AllowedMergeMethods {
