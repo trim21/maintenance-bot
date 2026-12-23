@@ -32,7 +32,7 @@
 
 | 权限 | 级别 | 用途 |
 | --- | --- | --- |
-| Contents | Read and write | 读取默认分支配置，以及自动创建迁移分支、写入/删除配置文件并打开迁移 PR（不需要自动迁移时可仅授予 Read） |
+| Contents | Read and write | 读取默认分支配置、自动创建迁移分支、写入/删除配置文件并打开迁移 PR；队列回滚 update-branch 产生的 merge commit 时还需要更新 PR 分支 ref（不需要自动迁移/回滚时可仅授予 Read，但分支回滚会失败） |
 | Pull requests | Read and write | 读取/更新 PR、合并 PR、调用 update-branch |
 | Issues | Read and write | 给 PR 添加/删除 label（GitHub label API 属于 Issues 权限） |
 | Checks | Read and write | 读取 check run 状态并创建/更新 Summary、Configuration、Merge Queue check run |
@@ -205,7 +205,7 @@ Webhook 服务运行期间，PR 修改 `.github/maintenance-bot.yaml` 时还会�
 - `deliveries`：webhook delivery ID 去重；
 - `repos`：见过的仓库、owner、name、`installation_id`、默认分支名、默认分支最新 commit SHA、更新时间，以及自动迁移状态/PR 信息/重试时间等 `migration_*` 字段；
 - `jobs`：持久化任务队列（webhook/安装/手动命令/rescan；含 payload、status、attempts、available_at、lease_until、last_error）；HTTP webhook 和 worker 通过它解耦，worker 崩溃或重启后会自动恢复未完成任务；
-- `queue_entries`：PR 入队记录（repo、queue_name、pr_number、enqueued_at）；
+- `queue_entries`：PR 入队记录（repo、queue_name、pr_number、入队时 head_sha、Bot update-branch 的回滚目标 rollback_sha 和产生的 merge_head_sha、enqueued_at）；
 - `repo_configs`：按 `(repo, commit_sha, path)` 缓存的默认分支配置文件内容；
 - `check_runs`：记录每个 `(repo, head_sha, check_name)` 对应的 check run ID，用于重复评估时更新已有 check run；
 - `queue_blocks`：记录 PR 出队/失败时的 head SHA 和原因，避免同一 head SHA 反复入队失败；

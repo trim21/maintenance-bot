@@ -163,6 +163,42 @@ func TestRepoAndQueueStore(t *testing.T) {
 	}
 }
 
+func TestQueueEntryHeadAndRollbackState(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now()
+	if _, err := st.Enqueue(ctx, "o/r", "default", 5, now, "head-1"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := st.ListQueueEntries(ctx, "o/r", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].HeadSHA != "head-1" || entries[0].RollbackSHA != "" || entries[0].MergeHeadSHA != "" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if err := st.SetQueueEntryRollback(ctx, "o/r", "default", 5, "head-1", "merge-1"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = st.ListQueueEntries(ctx, "o/r", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].RollbackSHA != "head-1" || entries[0].MergeHeadSHA != "merge-1" {
+		t.Fatalf("entries after rollback update = %+v", entries)
+	}
+	if err := st.SetQueueEntryRollback(ctx, "o/r", "default", 5, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = st.ListQueueEntries(ctx, "o/r", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].RollbackSHA != "" || entries[0].MergeHeadSHA != "" {
+		t.Fatalf("entries after rollback clear = %+v", entries)
+	}
+}
+
 func TestQueueEntryOrderSameBatchAndDeletion(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

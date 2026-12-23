@@ -4,6 +4,7 @@ package ent
 
 import (
 	"github.com/trim21/maintenance-bot/internal/store/ent/job"
+	"github.com/trim21/maintenance-bot/internal/store/ent/queueentry"
 	"github.com/trim21/maintenance-bot/internal/store/ent/repo"
 	"github.com/trim21/maintenance-bot/internal/store/ent/schema"
 )
@@ -34,6 +35,20 @@ func init() {
 	jobDescLastError := jobFields[10].Descriptor()
 	// job.DefaultLastError holds the default value on creation for the last_error field.
 	job.DefaultLastError = jobDescLastError.Default.(string)
+	queueentryFields := schema.QueueEntry{}.Fields()
+	_ = queueentryFields
+	// queueentryDescHeadSha is the schema descriptor for head_sha field.
+	queueentryDescHeadSha := queueentryFields[3].Descriptor()
+	// queueentry.DefaultHeadSha holds the default value on creation for the head_sha field.
+	queueentry.DefaultHeadSha = queueentryDescHeadSha.Default.(string)
+	// queueentryDescRollbackSha is the schema descriptor for rollback_sha field.
+	queueentryDescRollbackSha := queueentryFields[4].Descriptor()
+	// queueentry.DefaultRollbackSha holds the default value on creation for the rollback_sha field.
+	queueentry.DefaultRollbackSha = queueentryDescRollbackSha.Default.(string)
+	// queueentryDescMergeHeadSha is the schema descriptor for merge_head_sha field.
+	queueentryDescMergeHeadSha := queueentryFields[5].Descriptor()
+	// queueentry.DefaultMergeHeadSha holds the default value on creation for the merge_head_sha field.
+	queueentry.DefaultMergeHeadSha = queueentryDescMergeHeadSha.Default.(string)
 	repoFields := schema.Repo{}.Fields()
 	_ = repoFields
 	// repoDescDefaultBranchSha is the schema descriptor for default_branch_sha field.
