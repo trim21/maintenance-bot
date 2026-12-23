@@ -78,6 +78,48 @@ func (_u *QueueEntryUpdate) AddPrNumber(v int) *QueueEntryUpdate {
 	return _u
 }
 
+// SetHeadSha sets the "head_sha" field.
+func (_u *QueueEntryUpdate) SetHeadSha(v string) *QueueEntryUpdate {
+	_u.mutation.SetHeadSha(v)
+	return _u
+}
+
+// SetNillableHeadSha sets the "head_sha" field if the given value is not nil.
+func (_u *QueueEntryUpdate) SetNillableHeadSha(v *string) *QueueEntryUpdate {
+	if v != nil {
+		_u.SetHeadSha(*v)
+	}
+	return _u
+}
+
+// SetRollbackSha sets the "rollback_sha" field.
+func (_u *QueueEntryUpdate) SetRollbackSha(v string) *QueueEntryUpdate {
+	_u.mutation.SetRollbackSha(v)
+	return _u
+}
+
+// SetNillableRollbackSha sets the "rollback_sha" field if the given value is not nil.
+func (_u *QueueEntryUpdate) SetNillableRollbackSha(v *string) *QueueEntryUpdate {
+	if v != nil {
+		_u.SetRollbackSha(*v)
+	}
+	return _u
+}
+
+// SetMergeHeadSha sets the "merge_head_sha" field.
+func (_u *QueueEntryUpdate) SetMergeHeadSha(v string) *QueueEntryUpdate {
+	_u.mutation.SetMergeHeadSha(v)
+	return _u
+}
+
+// SetNillableMergeHeadSha sets the "merge_head_sha" field if the given value is not nil.
+func (_u *QueueEntryUpdate) SetNillableMergeHeadSha(v *string) *QueueEntryUpdate {
+	if v != nil {
+		_u.SetMergeHeadSha(*v)
+	}
+	return _u
+}
+
 // SetEnqueuedAt sets the "enqueued_at" field.
 func (_u *QueueEntryUpdate) SetEnqueuedAt(v time.Time) *QueueEntryUpdate {
 	_u.mutation.SetEnqueuedAt(v)
@@ -151,6 +193,15 @@ func (_u *QueueEntryUpdate) sqlSave(ctx context.Context) (_node int, err error) 
 	if value, ok := _u.mutation.AddedPrNumber(); ok {
 		_spec.AddField(queueentry.FieldPrNumber, field.TypeInt, value)
 	}
+	if value, ok := _u.mutation.HeadSha(); ok {
+		_spec.SetField(queueentry.FieldHeadSha, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.RollbackSha(); ok {
+		_spec.SetField(queueentry.FieldRollbackSha, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.MergeHeadSha(); ok {
+		_spec.SetField(queueentry.FieldMergeHeadSha, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.EnqueuedAt(); ok {
 		_spec.SetField(queueentry.FieldEnqueuedAt, field.TypeTime, value)
 	}
@@ -222,6 +273,48 @@ func (_u *QueueEntryUpdateOne) SetNillablePrNumber(v *int) *QueueEntryUpdateOne 
 // AddPrNumber adds value to the "pr_number" field.
 func (_u *QueueEntryUpdateOne) AddPrNumber(v int) *QueueEntryUpdateOne {
 	_u.mutation.AddPrNumber(v)
+	return _u
+}
+
+// SetHeadSha sets the "head_sha" field.
+func (_u *QueueEntryUpdateOne) SetHeadSha(v string) *QueueEntryUpdateOne {
+	_u.mutation.SetHeadSha(v)
+	return _u
+}
+
+// SetNillableHeadSha sets the "head_sha" field if the given value is not nil.
+func (_u *QueueEntryUpdateOne) SetNillableHeadSha(v *string) *QueueEntryUpdateOne {
+	if v != nil {
+		_u.SetHeadSha(*v)
+	}
+	return _u
+}
+
+// SetRollbackSha sets the "rollback_sha" field.
+func (_u *QueueEntryUpdateOne) SetRollbackSha(v string) *QueueEntryUpdateOne {
+	_u.mutation.SetRollbackSha(v)
+	return _u
+}
+
+// SetNillableRollbackSha sets the "rollback_sha" field if the given value is not nil.
+func (_u *QueueEntryUpdateOne) SetNillableRollbackSha(v *string) *QueueEntryUpdateOne {
+	if v != nil {
+		_u.SetRollbackSha(*v)
+	}
+	return _u
+}
+
+// SetMergeHeadSha sets the "merge_head_sha" field.
+func (_u *QueueEntryUpdateOne) SetMergeHeadSha(v string) *QueueEntryUpdateOne {
+	_u.mutation.SetMergeHeadSha(v)
+	return _u
+}
+
+// SetNillableMergeHeadSha sets the "merge_head_sha" field if the given value is not nil.
+func (_u *QueueEntryUpdateOne) SetNillableMergeHeadSha(v *string) *QueueEntryUpdateOne {
+	if v != nil {
+		_u.SetMergeHeadSha(*v)
+	}
 	return _u
 }
 
@@ -327,6 +420,15 @@ func (_u *QueueEntryUpdateOne) sqlSave(ctx context.Context) (_node *QueueEntry, 
 	}
 	if value, ok := _u.mutation.AddedPrNumber(); ok {
 		_spec.AddField(queueentry.FieldPrNumber, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.HeadSha(); ok {
+		_spec.SetField(queueentry.FieldHeadSha, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.RollbackSha(); ok {
+		_spec.SetField(queueentry.FieldRollbackSha, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.MergeHeadSha(); ok {
+		_spec.SetField(queueentry.FieldMergeHeadSha, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.EnqueuedAt(); ok {
 		_spec.SetField(queueentry.FieldEnqueuedAt, field.TypeTime, value)

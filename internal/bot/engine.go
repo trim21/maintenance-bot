@@ -362,11 +362,11 @@ func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) er
 	if err != nil {
 		return err
 	}
-	state, _, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, repo.Owner, repo.Name, number)
+	state, pr, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, repo.Owner, repo.Name, number)
 	if err != nil {
 		return err
 	}
-	removed, err := e.removeFromQueues(ctx, repo, cp, cfg, state, number, "Dequeued by maintainer command.")
+	removed, err := e.removeFromQueues(ctx, repo, cp, cfg, pr, state, number, "Dequeued by maintainer command.")
 	if err != nil {
 		return err
 	}
@@ -388,28 +388,33 @@ func (e *Engine) reportInvalidConfig(ctx context.Context, rest *github.Client, r
 	if headSHA == "" {
 		return
 	}
+	removed := false
+	if e.store != nil {
+		entries, err := e.store.ListPRQueueEntries(ctx, repo.FullName, number)
+		if err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("list PR queue entries failed")
+		} else if len(entries) > 0 {
+			if restored, rolledBack, rollbackErr := e.rollbackQueueEntries(ctx, rest, repo, pr, entries); rollbackErr != nil {
+				log.Warn().Err(rollbackErr).Str("repo", repo.FullName).Int("pr", number).Msg("revert queue merge commit failed")
+			} else if rolledBack {
+				headSHA = restored
+			}
+			if err := e.store.RemovePR(ctx, repo.FullName, number); err != nil {
+				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("remove PR from queues failed")
+			} else {
+				removed = true
+			}
+		}
+	}
 	if err := upsertCheckRun(ctx, rest, e.store, repo.FullName, repo.Owner, repo.Name, headSHA, checkRunConfiguration,
 		"Invalid configuration on default branch",
 		fmt.Sprintf("`%s` on the default branch is not a valid maintenance-bot configuration:\n\n```\n%s\n```", e.configPath, configErr.Error()),
 		"failure"); err != nil {
 		log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("create invalid config check run failed")
 	}
-	if e.store == nil {
-		return
+	if removed {
+		e.updateQueueCheck(ctx, rest, repo, headSHA, "Removed from queue", "Configuration check failed.", "neutral")
 	}
-	entries, err := e.store.ListPRQueueEntries(ctx, repo.FullName, number)
-	if err != nil {
-		log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("list PR queue entries failed")
-		return
-	}
-	if len(entries) == 0 {
-		return
-	}
-	if err := e.store.RemovePR(ctx, repo.FullName, number); err != nil {
-		log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("remove PR from queues failed")
-		return
-	}
-	e.updateQueueCheck(ctx, rest, repo, headSHA, "Removed from queue", "Configuration check failed.", "neutral")
 }
 
 func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, newCommit bool, runQueues bool, enqueuedAt time.Time) error {
@@ -458,6 +463,15 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 	}
 
 	if state.Closed {
+		if entries, err := e.store.ListPRQueueEntries(ctx, repo.FullName, number); err != nil {
+			return err
+		} else if len(entries) > 0 {
+			if restored, rolledBack, err := e.rollbackQueueEntries(ctx, cp.rest, repo, pr, entries); err != nil {
+				return err
+			} else if rolledBack {
+				state.HeadSHA = restored
+			}
+		}
 		if err := e.store.RemovePR(ctx, repo.FullName, number); err != nil {
 			return err
 		}
@@ -567,7 +581,7 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 			if err := e.store.ClearQueueBlock(ctx, repo.FullName, number); err != nil {
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("clear queue block failed")
 			}
-			removed, err := e.removeFromQueues(ctx, repo, cp, cfg, state, number, blockedReason)
+			removed, err := e.removeFromQueues(ctx, repo, cp, cfg, pr, state, number, blockedReason)
 			if err != nil {
 				return err
 			}
@@ -587,7 +601,7 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 				}
 			}
 			if !blockedByRecord {
-				inserted, err := e.store.Enqueue(ctx, repo.FullName, queueAction.Name, number, enqueuedAt)
+				inserted, err := e.store.Enqueue(ctx, repo.FullName, queueAction.Name, number, enqueuedAt, headSHA)
 				if err != nil {
 					return err
 				}
@@ -699,13 +713,136 @@ func (e *Engine) queuePosition(ctx context.Context, repoFullName, queue string, 
 	return ""
 }
 
-func (e *Engine) removeFromQueues(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, state *rules.PRState, prNumber int, reason string) (bool, error) {
+func isBotMergeCommit(ctx context.Context, rest *github.Client, owner, repo, headSHA, rollbackSHA string) (bool, error) {
+	if rest == nil || headSHA == "" || rollbackSHA == "" {
+		return true, nil
+	}
+	commit, _, err := rest.Git.GetCommit(ctx, owner, repo, headSHA)
+	if err != nil {
+		if isNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	if len(commit.Parents) < 2 {
+		return false, nil
+	}
+	for _, parent := range commit.Parents {
+		if parent.GetSHA() == rollbackSHA {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (e *Engine) syncQueueEntryHead(ctx context.Context, rest *github.Client, repo *store.Repo, entry *store.QueueEntry, headSHA string) error {
+	if entry.RollbackSHA == "" {
+		return nil
+	}
+	switch {
+	case entry.MergeHeadSHA == "":
+		if headSHA == "" || headSHA == entry.RollbackSHA {
+			return nil
+		}
+		isMerge, err := isBotMergeCommit(ctx, rest, repo.Owner, repo.Name, headSHA, entry.RollbackSHA)
+		if err != nil {
+			return err
+		}
+		if !isMerge {
+			entry.RollbackSHA = ""
+			entry.MergeHeadSHA = ""
+			return e.store.SetQueueEntryRollback(ctx, repo.FullName, entry.QueueName, entry.PRNumber, "", "")
+		}
+		entry.MergeHeadSHA = headSHA
+		if err := e.store.SetQueueEntryRollback(ctx, repo.FullName, entry.QueueName, entry.PRNumber, entry.RollbackSHA, entry.MergeHeadSHA); err != nil {
+			return err
+		}
+	case headSHA != "" && headSHA != entry.MergeHeadSHA:
+		entry.RollbackSHA = ""
+		entry.MergeHeadSHA = ""
+		if err := e.store.SetQueueEntryRollback(ctx, repo.FullName, entry.QueueName, entry.PRNumber, "", ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) rollbackQueueEntries(ctx context.Context, rest *github.Client, repo *store.Repo, pr *github.PullRequest, entries []store.QueueEntry) (string, bool, error) {
+	if pr == nil || pr.GetMerged() {
+		return "", false, nil
+	}
+	headSHA := pr.GetHead().GetSHA()
+	headBranch := pr.GetHead().GetRef()
+	headRepo := pr.GetHead().GetRepo().GetFullName()
+	if headRepo != "" && !strings.EqualFold(headRepo, repo.FullName) {
+		for _, entry := range entries {
+			if entry.RollbackSHA != "" {
+				log.Warn().
+					Str("repo", repo.FullName).
+					Int("pr", entry.PRNumber).
+					Str("head_repo", headRepo).
+					Msg("skip reverting merge commit on fork pull request branch")
+				break
+			}
+		}
+		return "", false, nil
+	}
+	for _, entry := range entries {
+		if entry.RollbackSHA == "" {
+			continue
+		}
+		if entry.MergeHeadSHA == "" {
+			if headSHA == "" || headSHA == entry.RollbackSHA {
+				continue
+			}
+			isMerge, err := isBotMergeCommit(ctx, rest, repo.Owner, repo.Name, headSHA, entry.RollbackSHA)
+			if err != nil {
+				return "", false, err
+			}
+			if !isMerge {
+				continue
+			}
+			entry.MergeHeadSHA = headSHA
+		} else if headSHA != entry.MergeHeadSHA {
+			continue
+		}
+		if headSHA == entry.RollbackSHA {
+			continue
+		}
+		if headBranch == "" {
+			return "", false, fmt.Errorf("revert merge commit %s/%s#%d: pull request head branch is empty", repo.Owner, repo.Name, entry.PRNumber)
+		}
+		force := true
+		if _, _, err := rest.Git.UpdateRef(ctx, repo.Owner, repo.Name, "heads/"+headBranch, github.UpdateRef{
+			SHA:   entry.RollbackSHA,
+			Force: &force,
+		}); err != nil {
+			return "", false, fmt.Errorf("revert merge commit %s/%s#%d on branch %s to %s: %w", repo.Owner, repo.Name, entry.PRNumber, headBranch, entry.RollbackSHA, err)
+		}
+		log.Info().
+			Str("repo", repo.FullName).
+			Int("pr", entry.PRNumber).
+			Str("branch", headBranch).
+			Str("from", headSHA).
+			Str("to", entry.RollbackSHA).
+			Msg("reverted merge commit on pull request branch")
+		return entry.RollbackSHA, true, nil
+	}
+	return "", false, nil
+}
+
+func (e *Engine) removeFromQueues(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, pr *github.PullRequest, state *rules.PRState, prNumber int, reason string) (bool, error) {
 	entries, err := e.store.ListPRQueueEntries(ctx, repo.FullName, prNumber)
 	if err != nil {
 		return false, err
 	}
 	if len(entries) == 0 {
 		return false, nil
+	}
+	if restored, rolledBack, err := e.rollbackQueueEntries(ctx, cp.rest, repo, pr, entries); err != nil {
+		return false, err
+	} else if rolledBack {
+		state.HeadSHA = restored
 	}
 	if err := e.store.RemovePR(ctx, repo.FullName, prNumber); err != nil {
 		return false, err
@@ -766,8 +903,16 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			}
 			return err
 		}
+		if err := e.syncQueueEntryHead(ctx, cp.rest, repo, &entry, state.HeadSHA); err != nil {
+			return err
+		}
 
 		if state.Closed {
+			if restored, rolledBack, err := e.rollbackQueueEntries(ctx, cp.rest, repo, pr, []store.QueueEntry{entry}); err != nil {
+				return err
+			} else if rolledBack {
+				state.HeadSHA = restored
+			}
 			if err := e.store.Dequeue(ctx, repo.FullName, queueName, prNumber); err != nil {
 				return err
 			}
@@ -776,7 +921,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 		}
 
 		if state.Draft {
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Pull request is a draft.", true); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, "Pull request is a draft.", true); err != nil {
 				return err
 			}
 			continue
@@ -787,7 +932,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			log.Warn().Err(checkErr).Str("repo", repo.FullName).Int("pr", prNumber).Msg("check PR config failed")
 		}
 		if configStatus == configCheckInvalid {
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Configuration check failed.", true); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, "Configuration check failed.", true); err != nil {
 				return err
 			}
 			continue
@@ -798,7 +943,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			log.Warn().Err(reqErr).Str("repo", repo.FullName).Str("branch", state.BaseBranch).Msg("read branch requirements failed")
 		}
 		if reason := branchRequirementBlockers(state, requirements); reason != "" {
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, reason, true); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, reason, true); err != nil {
 				return err
 			}
 			continue
@@ -821,7 +966,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 		}
 
 		if state.Conflict {
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Pull request has conflicts.", false); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, "Pull request has conflicts.", false); err != nil {
 				return err
 			}
 			continue
@@ -829,7 +974,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 
 		if matchedRule == nil {
 			if fallbackRule == nil {
-				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "No rule for this queue matches anymore.", false); err != nil {
+				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, "No rule for this queue matches anymore.", false); err != nil {
 					return err
 				}
 				continue
@@ -850,7 +995,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			}
 			if len(failedChecks) > 0 {
 				reason := fmt.Sprintf("Checks failed: %s.", strings.Join(failedChecks, ", "))
-				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, reason, true); err != nil {
+				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, reason, true); err != nil {
 					return err
 				}
 				continue
@@ -859,23 +1004,40 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 				e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Waiting for checks", fmt.Sprintf("Waiting for checks: %s.", strings.Join(waitingChecks, ", ")), "neutral")
 				return nil
 			}
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, "Queue conditions are not satisfied.", false); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, "Queue conditions are not satisfied.", false); err != nil {
 				return err
 			}
 			continue
 		}
 
 		if state.CommitsBehind > 0 {
+			rollbackSHA := entry.RollbackSHA
+			if rollbackSHA == "" {
+				rollbackSHA = state.HeadSHA
+			}
+			if err := e.store.SetQueueEntryRollback(ctx, repo.FullName, queueName, prNumber, rollbackSHA, ""); err != nil {
+				return err
+			}
+			entry.RollbackSHA = rollbackSHA
+			entry.MergeHeadSHA = ""
 			if err := updatePRBranch(ctx, cp.rest, owner, name, prNumber, state.HeadSHA); err != nil {
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("update pull request branch failed")
 				if isTransientGitHubError(err) {
 					e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Updating branch", fmt.Sprintf("Failed to update branch, will retry: %v", err), "neutral")
 					return fmt.Errorf("update branch %s/%s#%d: %w", repo.Owner, repo.Name, prNumber, err)
 				}
-				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, fmt.Sprintf("Failed to update branch: %v", err), false); err != nil {
+				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, fmt.Sprintf("Failed to update branch: %v", err), false); err != nil {
 					return err
 				}
 				continue
+			}
+			if latest, _, getErr := cp.rest.PullRequests.Get(ctx, owner, name, prNumber); getErr == nil {
+				if newHead := latest.GetHead().GetSHA(); newHead != "" && newHead != state.HeadSHA {
+					if err := e.store.SetQueueEntryRollback(ctx, repo.FullName, queueName, prNumber, rollbackSHA, newHead); err != nil {
+						return err
+					}
+					entry.MergeHeadSHA = newHead
+				}
 			}
 			log.Info().Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("updated pull request branch, waiting for checks")
 			e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Updating branch", "Merged base branch into the pull request branch; waiting for checks.", "neutral")
@@ -889,7 +1051,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 		method, methodErr := resolveMergeMethod(qrule.MergeMethod, requirements)
 		if methodErr != nil {
 			log.Warn().Err(methodErr).Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("cannot resolve merge method")
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, methodErr.Error(), true); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, methodErr.Error(), true); err != nil {
 				return err
 			}
 			continue
@@ -900,7 +1062,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 				e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Merge retry pending", fmt.Sprintf("Merge API error, will retry: %v", err), "neutral")
 				return fmt.Errorf("merge %s/%s#%d: %w", repo.Owner, repo.Name, prNumber, err)
 			}
-			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, prNumber, fmt.Sprintf("Merge failed: %v", err), true); err != nil {
+			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, fmt.Sprintf("Merge failed: %v", err), true); err != nil {
 				return err
 			}
 			continue
@@ -924,7 +1086,12 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 	return nil
 }
 
-func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, queueName string, state *rules.PRState, prNumber int, reason string, recordBlock bool) error {
+func (e *Engine) dequeue(ctx context.Context, repo *store.Repo, cp *clientPair, cfg *rules.Config, queueName string, state *rules.PRState, pr *github.PullRequest, entry store.QueueEntry, prNumber int, reason string, recordBlock bool) error {
+	if restored, rolledBack, err := e.rollbackQueueEntries(ctx, cp.rest, repo, pr, []store.QueueEntry{entry}); err != nil {
+		return err
+	} else if rolledBack {
+		state.HeadSHA = restored
+	}
 	if err := e.store.Dequeue(ctx, repo.FullName, queueName, prNumber); err != nil {
 		return err
 	}

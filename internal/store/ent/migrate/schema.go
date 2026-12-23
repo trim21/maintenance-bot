@@ -104,6 +104,9 @@ var (
 		{Name: "repo", Type: field.TypeString},
 		{Name: "queue_name", Type: field.TypeString},
 		{Name: "pr_number", Type: field.TypeInt},
+		{Name: "head_sha", Type: field.TypeString, Default: ""},
+		{Name: "rollback_sha", Type: field.TypeString, Default: ""},
+		{Name: "merge_head_sha", Type: field.TypeString, Default: ""},
 		{Name: "enqueued_at", Type: field.TypeTime},
 	}
 	// QueueEntriesTable holds the schema information for the "queue_entries" table.
