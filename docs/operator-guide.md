@@ -165,7 +165,7 @@ GITHUB_TOKEN=github_pat_xxx ./maintenance-bot migrate --repo owner/repo
 - `--repo owner/repo`：必填，目标仓库；
 - `--branch`：迁移 PR 使用的分支名，默认 `ci/maintenance-bot-migrate-config`；
 - `--dry-run`：只在标准输出打印转换后的 YAML，不创建分支和 PR；
-- 转换器支持现有 Mergify 的常见条件/action 语法（`=`、`!=`、`>`/`>=`/`<`/`<=`、`*=`、`~=`、`-` 取反、`and`/`or`/`not`、`#` 计数属性、label/merge/queue/backport action）；
+- 转换器支持现有 Mergify 的常见条件/action 语法（`=`、`!=`、`>`/`>=`/`<`/`<=`、`*=`、`~=`、`-` 取反、`and`/`or`/`not`、`#` 计数属性、label/merge/queue/backport action）；列表字段（`label`、`approved-reviews-by`、`changes-requested-reviews-by`）的条件会转换成 `contains`/`matches`/`glob` 函数式条件；
 - 转换后的内容会在创建 PR 前用新的配置解析器校验；校验不通过时命令会失败并报告错误；
 - 如果目标仓库默认分支已经存在 `.github/maintenance-bot.yaml` 或迁移分支已存在，命令会报错退出。
 

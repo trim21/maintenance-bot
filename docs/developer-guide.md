@@ -124,7 +124,8 @@ type Condition interface {
 - `NotCondition` 包装单个子条件；
 - 叶子节点：
   - `boolCondition`：`conflict` / `draft` / `merged` / `closed`；
-  - `comparisonCondition`：数值计数、字符串、`label`、`created-at` 的比较/正则/glob；
+  - `comparisonCondition`：数值计数、字符串字段、`created-at` 的比较/正则/glob；
+  - `membershipCondition`：列表字段（`labels`、`approved-by`、`changes-requested-by`）的 `contains`/`matches`/`glob` 函数式条件；
   - `checkCondition`：check 状态判断。
 - YAML 解析流程：`ParseConditionList` 把列表作为隐式 AND；map 的 `and`/`or`/`not` 递归构造成组合节点；字符串条件由 `parseConditionString` 解析成叶子节点。
 - 运算符语义：
@@ -132,8 +133,9 @@ type Condition interface {
   - `>`/`>=`/`<`/`<=`：数值比较或 `created-at` 的时间点比较（与 `now - duration` 比较；`created-at > 24h ago` 表示 PR 在最近 24h 内创建）；
   - `=~`：Go RE2 正则，编译时包成 `^(?:...)$` 实现整串匹配；
   - `=*`：glob 编译成锚定正则（`*`→`.*`、`?`→`.`、其余 quote）；
-  - 取反使用函数式 `not(...)` 语法，解析成 `NotCondition`；不再支持 `!~` / `!*`，`!=` 仍保留；
-  - 函数式字符串 `not(expr)` / `and([...])` / `or([...])` 由 `parseConditionString` 解析，`Condition.String()` 输出对应的函数式字符串；
+  - 列表字段不使用运算符：`contains(field, "value")` 判断成员，`matches(field, "regex")` / `glob(field, "pattern")` 对任意成员做整串正则 / glob 匹配，由 `parseMembershipCondition` 解析成 `membershipCondition`；
+  - 取反使用函数式 `not(...)` 语法，解析成 `NotCondition`；不再支持 `!~` / `!*`，标量字段的 `!=` 仍保留；
+  - 函数式字符串 `not(expr)` / `and([...])` / `or([...])` / `contains(...)` / `matches(...)` / `glob(...)` 由 `parseConditionString` 解析，`Condition.String()` 输出对应的函数式字符串；
 - `PRState` 是不可变快照，求值期间不会调用 GitHub API；所有 check、review、review thread 数据在求值前一次性抓取。
 
 ### 配置解析
