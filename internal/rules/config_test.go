@@ -357,14 +357,14 @@ func TestEvaluateRulesAndRenderSummary(t *testing.T) {
 		"- [x] any of:",
 		"- [x] `base == master`",
 		"- [x] `commits-behind == 0`",
-		"- [ ] `not(conflict)` (implicit)",
+		"#### Implicit conditions\n\n- [ ] `not(conflict)`",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)
 		}
 	}
-	if got := strings.Count(summary, "(implicit)"); got != 2 {
-		t.Fatalf("implicit condition count = %d, want 2:\n%s", got, summary)
+	if got := strings.Count(summary, "#### Implicit conditions"); got != 2 {
+		t.Fatalf("implicit condition section count = %d, want 2:\n%s", got, summary)
 	}
 }
 

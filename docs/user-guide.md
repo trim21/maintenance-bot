@@ -56,7 +56,7 @@ pull_request_rules:
 
 - 每条规则是否匹配（`matched` / `not matched`）以及对应 action；
 - 每个条件及其嵌套 `all of` / `any of` / `not` 子条件的满足情况（`[x]` / `[ ]`）；
-- 带 `merge` / `queue` action 的规则还会显示 Bot 在执行阶段强制检查的隐式条件（目前为 `not(conflict)`，标注 `(implicit)`），无需在配置中重复编写。
+- 带 `merge` / `queue` action 的规则下方会单独列出 `Implicit conditions` 小节，展示 Bot 在执行阶段强制检查的隐式条件（目前为 `not(conflict)`），无需在配置中重复编写。
 
 同一个 head commit 的重复评估会更新同一个 check run，不会重复堆积同名 check run。可以在 PR 的 Checks 列表中打开 `Summary` 的 Details 查看为什么某条规则没有生效。
 

@@ -89,8 +89,11 @@ func RenderSummary(evals []RuleEvaluation) (title, summary string) {
 		} else {
 			renderConditionResult(&b, ev.Result, 0)
 		}
-		for _, child := range ev.Implicit {
-			renderImplicitConditionResult(&b, child, 0)
+		if len(ev.Implicit) > 0 {
+			_, _ = b.WriteString("\n#### Implicit conditions\n\n")
+			for _, child := range ev.Implicit {
+				renderConditionResult(&b, child, 0)
+			}
 		}
 		_, _ = b.WriteString("\n")
 	}
@@ -128,14 +131,6 @@ func describeActions(actions Actions) string {
 }
 
 func renderConditionResult(b *strings.Builder, res ConditionResult, depth int) {
-	renderConditionResultWithSuffix(b, res, depth, "")
-}
-
-func renderImplicitConditionResult(b *strings.Builder, res ConditionResult, depth int) {
-	renderConditionResultWithSuffix(b, res, depth, " (implicit)")
-}
-
-func renderConditionResultWithSuffix(b *strings.Builder, res ConditionResult, depth int, suffix string) {
 	indent := strings.Repeat("  ", depth)
 	mark := "[ ]"
 	if res.Matched {
@@ -150,5 +145,5 @@ func renderConditionResultWithSuffix(b *strings.Builder, res ConditionResult, de
 	}
 	text := strings.ReplaceAll(res.Text, "\n", " ")
 	text = strings.ReplaceAll(text, "`", "'")
-	fmt.Fprintf(b, "%s- %s `%s`%s\n", indent, mark, text, suffix)
+	fmt.Fprintf(b, "%s- %s `%s`\n", indent, mark, text)
 }
