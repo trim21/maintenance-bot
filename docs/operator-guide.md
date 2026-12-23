@@ -234,7 +234,7 @@ SQLite 默认单连接（WAL、busy_timeout），适合单实例部署；默认�
   - 配置大小上限 64 KiB、规则数上限 200、单规则条件数上限 100、嵌套深度上限 16；
   - 条件只解析成受控的 `Condition` 树；
   - 正则和 glob 在解析时编译成 RE2（线性时间），不会出现回溯爆炸；
-  - check runs/statuses/reviews/review threads 分页都有上限；
+  - check runs/statuses/reviews/review threads/变更文件/仓库列表都按 GitHub 分页响应翻到底，不再截断；
 - webhook 请求有 5 MiB body 限制，并校验 `X-Hub-Signature-256` HMAC；
 - dashboard 使用 GitHub App OAuth 确认访问者身份，OAuth state 与 session cookie 都经过校验/HMAC 签名；所有数据按仓库 owner 过滤，PR 调试为只读操作；
 - 同一仓库的任务通过数据库仓库锁串行执行，避免并发合并/改标签冲突；锁有 10 分钟 TTL，进程异常退出后会自动过期；

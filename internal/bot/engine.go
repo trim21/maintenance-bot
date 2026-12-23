@@ -233,7 +233,7 @@ func (e *Engine) SyncInstallation(ctx context.Context, installationID int64) ([]
 	}
 	opts := &github.ListOptions{PerPage: 100}
 	var synced []store.Repo
-	for page := 0; page < 10; page++ {
+	for {
 		result, resp, err := cp.rest.Apps.ListRepos(ctx, opts)
 		if err != nil {
 			return synced, fmt.Errorf("list installation %d repositories: %w", installationID, err)
