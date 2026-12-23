@@ -23,9 +23,12 @@ func mustParseConditions(t *testing.T, y string) Condition {
 func testPRState() *PRState {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	return &PRState{
+		Owner:              "owner",
+		Repo:               "repo",
 		Title:              "Fix [WIP] thing",
 		BaseBranch:         "master",
 		HeadBranch:         "renovate/lockfile-maintenance-foo",
+		HeadRepo:           "owner/repo",
 		Author:             "renovate[bot]",
 		Labels:             map[string]bool{"ci:auto-merge": true, "dependencies": true},
 		Draft:              false,
@@ -76,6 +79,14 @@ func TestConditionEvaluation(t *testing.T) {
 		{name: "created at exact 24h equality", conditions: "- created-at == 24h ago", state: func(s *PRState) { s.CreatedAt = s.Now.Add(-24 * time.Hour) }, want: true},
 		{name: "created at exact 24h gt false", conditions: "- created-at > 24h ago", state: func(s *PRState) { s.CreatedAt = s.Now.Add(-24 * time.Hour) }, want: false},
 		{name: "created at exact 24h lte true", conditions: "- created-at <= 24h ago", state: func(s *PRState) { s.CreatedAt = s.Now.Add(-24 * time.Hour) }, want: true},
+		{name: "head-repo eq", conditions: "- head-repo == owner/repo", want: true},
+		{name: "head-repo glob", conditions: "- head-repo =* owner/*", want: true},
+		{name: "head-repo regex", conditions: `- head-repo =~ owner/.*`, want: true},
+		{name: "head-repo eq false", conditions: "- head-repo == fork/repo", want: false},
+		{name: "fork head does not match", conditions: "- head =* renovate/lockfile-maintenance-*", state: func(s *PRState) { s.HeadRepo = "fork/repo" }, want: false},
+		{name: "fork head negated matches", conditions: `- 'not(head =* renovate/*)'`, state: func(s *PRState) { s.HeadRepo = "fork/repo" }, want: true},
+		{name: "fork head-repo explicit", conditions: "- head-repo == fork/repo", state: func(s *PRState) { s.HeadRepo = "fork/repo" }, want: true},
+		{name: "fork head-repo negated", conditions: "- head-repo != owner/repo", state: func(s *PRState) { s.HeadRepo = "fork/repo" }, want: true},
 		{name: "head glob", conditions: "- head =* renovate/lockfile-maintenance-*", want: true},
 		{name: "head glob anywhere", conditions: "- head =* *lockfile*", want: true},
 		{name: "head glob question", conditions: "- head =* renovate/lockfile-maintenance-???", want: true},

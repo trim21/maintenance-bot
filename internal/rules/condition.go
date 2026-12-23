@@ -131,7 +131,12 @@ func (c *comparisonCondition) Evaluate(st *PRState) bool {
 	case "base":
 		return compareString(st.BaseBranch, c.op, c.value, c.regex)
 	case "head":
+		if !st.SameRepo() {
+			return false
+		}
 		return compareString(st.HeadBranch, c.op, c.value, c.regex)
+	case "head-repo":
+		return compareString(st.HeadRepo, c.op, c.value, c.regex)
 	case "author":
 		return compareString(st.Author, c.op, c.value, c.regex)
 	case "title":
@@ -471,7 +476,7 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 			return nil, fmt.Errorf("condition %q: invalid date operator %q", raw, op)
 		}
 		cond = &comparisonCondition{field: field, op: op, value: value, duration: dur}
-	case "base", "head", "author", "title":
+	case "base", "head", "head-repo", "author", "title":
 		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
 			return nil, fmt.Errorf("condition %q: invalid string operator %q", raw, op)
 		}

@@ -163,7 +163,9 @@ conditions:
 
 | 字段 | 含义 |
 | --- | --- |
-| `base`、`head`、`author`、`title` | PR 字符串字段 |
+| `base`、`author`、`title` | PR 字符串字段 |
+| `head` | 源分支名；只对来自本仓库的 PR 生效，fork PR 不匹配任何 `head` 条件 |
+| `head-repo` | PR 来源仓库的 `owner/repo`（fork PR 为 fork 仓库名，fork 已删除时为空）；使用与 `base`/`head` 相同的字符串运算符，可用于显式限制或匹配来源仓库 |
 | `labels` | PR 标签集合；用 `contains(labels, "x")` 判断包含，`matches`/`glob` 匹配任意标签名 |
 | `conflict`、`draft`、`merged`、`closed` | 布尔条件，直接写字段名；取反用 `not` |
 | `commits-behind` | head 落后 base 的提交数 |
