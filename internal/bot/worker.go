@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	jobLeaseTTL     = 2 * time.Minute
-	jobPollInterval = 2 * time.Second
-	jobMaxBackoff   = 30 * time.Minute
+	jobLeaseTTL       = 2 * time.Minute
+	jobPollInterval   = 2 * time.Second
+	jobLockRetryDelay = 2 * time.Second
+	jobMaxBackoff     = 30 * time.Minute
 )
 
 func randomWorkerID() string {
@@ -144,6 +145,21 @@ func (s *Server) runClaimedJob(workerID string, record *store.Job) {
 	err := handler(s.ctx, job)
 	stopLease()
 	if err != nil {
+		if errors.Is(err, ErrRepoLocked) {
+			lastError := record.LastError
+			if lastError == ErrRepoLocked.Error() {
+				lastError = ""
+			}
+			log.Debug().Err(err).
+				Str("job", record.ID).
+				Int("attempt", record.Attempts).
+				Dur("retry_after", jobLockRetryDelay).
+				Msg("repository locked by another worker, retrying job later")
+			if retryErr := s.store.RetryJob(context.Background(), record.ID, workerID, lastError, jobLockRetryDelay); retryErr != nil {
+				log.Warn().Err(retryErr).Str("job", record.ID).Msg("schedule job retry failed")
+			}
+			return
+		}
 		delay := jobRetryDelay(record.Attempts)
 		log.Warn().Err(err).
 			Str("job", record.ID).
@@ -155,8 +171,13 @@ func (s *Server) runClaimedJob(workerID string, record *store.Job) {
 		}
 		return
 	}
-	if err := s.store.CompleteJob(context.Background(), record.ID, workerID); err != nil {
+	requeued, err := s.store.CompleteJobOrRequeue(context.Background(), record.ID, workerID)
+	if err != nil {
 		log.Warn().Err(err).Str("job", record.ID).Msg("complete job failed")
+		return
+	}
+	if requeued {
+		log.Debug().Str("job", record.ID).Msg("job requeued with coalesced events")
 	}
 }
 

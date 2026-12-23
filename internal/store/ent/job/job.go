@@ -15,6 +15,8 @@ const (
 	FieldKind = "kind"
 	// FieldPayload holds the string denoting the payload field in the database.
 	FieldPayload = "payload"
+	// FieldPendingPayload holds the string denoting the pending_payload field in the database.
+	FieldPendingPayload = "pending_payload"
 	// FieldDedupKey holds the string denoting the dedup_key field in the database.
 	FieldDedupKey = "dedup_key"
 	// FieldStatus holds the string denoting the status field in the database.
@@ -42,6 +44,7 @@ var Columns = []string{
 	FieldID,
 	FieldKind,
 	FieldPayload,
+	FieldPendingPayload,
 	FieldDedupKey,
 	FieldStatus,
 	FieldAttempts,
@@ -64,6 +67,8 @@ func ValidColumn(column string) bool {
 }
 
 var (
+	// DefaultPendingPayload holds the default value on creation for the "pending_payload" field.
+	DefaultPendingPayload string
 	// DefaultDedupKey holds the default value on creation for the "dedup_key" field.
 	DefaultDedupKey string
 	// DefaultAttempts holds the default value on creation for the "attempts" field.
@@ -90,6 +95,11 @@ func ByKind(opts ...sql.OrderTermOption) OrderOption {
 // ByPayload orders the results by the payload field.
 func ByPayload(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPayload, opts...).ToFunc()
+}
+
+// ByPendingPayload orders the results by the pending_payload field.
+func ByPendingPayload(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldPendingPayload, opts...).ToFunc()
 }
 
 // ByDedupKey orders the results by the dedup_key field.

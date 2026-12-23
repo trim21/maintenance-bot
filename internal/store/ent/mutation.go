@@ -954,25 +954,26 @@ func (m *DeliveryMutation) ResetEdge(name string) error {
 // JobMutation represents an operation that mutates the Job nodes in the graph.
 type JobMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *string
-	kind          *string
-	payload       *string
-	dedup_key     *string
-	status        *string
-	attempts      *int
-	addattempts   *int
-	available_at  *time.Time
-	lease_until   *time.Time
-	locked_by     *string
-	last_error    *string
-	created_at    *time.Time
-	updated_at    *time.Time
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*Job, error)
-	predicates    []predicate.Job
+	op              Op
+	typ             string
+	id              *string
+	kind            *string
+	payload         *string
+	pending_payload *string
+	dedup_key       *string
+	status          *string
+	attempts        *int
+	addattempts     *int
+	available_at    *time.Time
+	lease_until     *time.Time
+	locked_by       *string
+	last_error      *string
+	created_at      *time.Time
+	updated_at      *time.Time
+	clearedFields   map[string]struct{}
+	done            bool
+	oldValue        func(context.Context) (*Job, error)
+	predicates      []predicate.Job
 }
 
 var _ ent.Mutation = (*JobMutation)(nil)
@@ -1149,6 +1150,42 @@ func (m *JobMutation) OldPayload(ctx context.Context) (v string, err error) {
 // ResetPayload resets all changes to the "payload" field.
 func (m *JobMutation) ResetPayload() {
 	m.payload = nil
+}
+
+// SetPendingPayload sets the "pending_payload" field.
+func (m *JobMutation) SetPendingPayload(s string) {
+	m.pending_payload = &s
+}
+
+// PendingPayload returns the value of the "pending_payload" field in the mutation.
+func (m *JobMutation) PendingPayload() (r string, exists bool) {
+	v := m.pending_payload
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPendingPayload returns the old "pending_payload" field's value of the Job entity.
+// If the Job object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JobMutation) OldPendingPayload(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPendingPayload is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPendingPayload requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPendingPayload: %w", err)
+	}
+	return oldValue.PendingPayload, nil
+}
+
+// ResetPendingPayload resets all changes to the "pending_payload" field.
+func (m *JobMutation) ResetPendingPayload() {
+	m.pending_payload = nil
 }
 
 // SetDedupKey sets the "dedup_key" field.
@@ -1529,12 +1566,15 @@ func (m *JobMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *JobMutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 12)
 	if m.kind != nil {
 		fields = append(fields, job.FieldKind)
 	}
 	if m.payload != nil {
 		fields = append(fields, job.FieldPayload)
+	}
+	if m.pending_payload != nil {
+		fields = append(fields, job.FieldPendingPayload)
 	}
 	if m.dedup_key != nil {
 		fields = append(fields, job.FieldDedupKey)
@@ -1575,6 +1615,8 @@ func (m *JobMutation) Field(name string) (ent.Value, bool) {
 		return m.Kind()
 	case job.FieldPayload:
 		return m.Payload()
+	case job.FieldPendingPayload:
+		return m.PendingPayload()
 	case job.FieldDedupKey:
 		return m.DedupKey()
 	case job.FieldStatus:
@@ -1606,6 +1648,8 @@ func (m *JobMutation) OldField(ctx context.Context, name string) (ent.Value, err
 		return m.OldKind(ctx)
 	case job.FieldPayload:
 		return m.OldPayload(ctx)
+	case job.FieldPendingPayload:
+		return m.OldPendingPayload(ctx)
 	case job.FieldDedupKey:
 		return m.OldDedupKey(ctx)
 	case job.FieldStatus:
@@ -1646,6 +1690,13 @@ func (m *JobMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPayload(v)
+		return nil
+	case job.FieldPendingPayload:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPendingPayload(v)
 		return nil
 	case job.FieldDedupKey:
 		v, ok := value.(string)
@@ -1779,6 +1830,9 @@ func (m *JobMutation) ResetField(name string) error {
 		return nil
 	case job.FieldPayload:
 		m.ResetPayload()
+		return nil
+	case job.FieldPendingPayload:
+		m.ResetPendingPayload()
 		return nil
 	case job.FieldDedupKey:
 		m.ResetDedupKey()

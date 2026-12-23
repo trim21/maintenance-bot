@@ -23,7 +23,7 @@ internal/
     dashboard_auth.go      GitHub App OAuth 登录、回调与 HMAC session
     dashboard_templates.go go:embed 加载模板、模板函数与条件树渲染
     templates/             dashboard HTML 模板与 style.css
-    server.go              HTTP 路由、webhook 验签/去重、issue_comment 命令、持久化 webhook 事务
+    server.go              HTTP 路由、webhook 验签/去重、issue_comment 命令、持久化 webhook 事务与 rescan 合并
     worker.go              数据库 job worker：claim、lease、重试、启动恢复
     token.go               CLI 模式 token 客户端
     cli.go                 CLI 参数解析
@@ -43,7 +43,7 @@ internal/
     migrate_legacy.go      旧 SQLite 文件一次性迁移到新 schema
     json.go                兼容旧 job payload 中 Repo 的 Unix 秒时间字段
     dashboard.go           dashboard 只读查询：按 owner 过滤 repos/queue/blocks、列出 jobs
-    jobs.go                持久化 job 队列、AcceptWebhook 事务、claim/lease/retry
+    jobs.go                持久化 job 队列、AcceptWebhook 事务、rescan 合并/补扫、claim/lease/retry
     ent/schema/            ent schema 定义；ent/ 下为生成代码
     jobs_test.go           持久化 job 与事务恢复测试
     store_test.go          存储、时区往返与旧库迁移测试
@@ -58,10 +58,12 @@ internal/
    - 在一个数据库事务中通过 `AcceptWebhook` 原子完成：写入 `X-GitHub-Delivery` 到 `deliveries` 去重、`repos` upsert、插入 `jobs` 行；只有事务 commit 成功后才返回 200，失败返回 500 让 GitHub 重试；
    - `installation` / `installation_repositories` 事件入队安装同步/清理任务：`created`/新增仓库调用 `Apps.ListRepos` 同步 `repos` 并对其入队 rescan，`deleted`/移除仓库删除对应仓库及队列/配置缓存/check run 记录；
    - `issue_comment` 事件解析 `@maintenance-bot refresh` / `@maintenance-bot dequeue` / `@maintenance-bot requeue`，只接受 `OWNER` / `MEMBER` / `COLLABORATOR` 且忽略 Bot 用户；`refresh` 以评论所在 PR 为 focus 入队 rescan，`dequeue` / `requeue` 分别入队 `DequeuePR` / `RequeuePR` 任务；
-   - 其他事件写 `repos` upsert 并插入 `jobs`：PR 相关事件附带 `FocusPR`（只扫描该 PR），`pull_request synchronize` 额外附带 `NewCommitPR`，push 到默认分支附带 `InvalidateConfig`；`check_run` 只处理 `completed` 动作。
+   - 其他事件写 `repos` upsert 并插入 `jobs`：PR 相关事件附带 `FocusPR`（只扫描该 PR），`pull_request synchronize` 额外附带 `NewCommitPR`，push 到默认分支附带 `InvalidateConfig`；`check_run` 只处理 `completed` 动作；
+   - 纯 rescan job 使用 `repo#rescan` 作为 dedup key，并通过回调合并 payload：已有 pending job 时合并到 `payload`，已有 running job 时合并到 `pending_payload`，不创建重复 job；不同 PR 的事件合并后退化为全仓库扫描。`dequeue`/`requeue`/installation 等 job 不做合并。
 
 2. **持久化 worker**（`worker.go`）
-   - worker 从 `jobs` 表用原子 claim 领取任务，status 为 `running`，lease 2 分钟并定期续租；任务成功删除记录，失败把 status 重置为 `pending`、记录 `last_error` 并按指数退避设置 `available_at`（15 秒起，最大 30 分钟）；
+   - worker 从 `jobs` 表用原子 claim 领取任务，status 为 `running`，lease 2 分钟并定期续租；任务成功时若存在 `pending_payload` 则把补扫 payload 提升为 `payload`、重置为 pending（attempts=0、清空 lease/last_error、立即可用），否则删除记录；失败把 status 重置为 `pending`、记录 `last_error` 并按指数退避设置 `available_at`（15 秒起，最大 30 分钟）；
+   - 仓库锁竞争（`ErrRepoLocked`）属于预期内的调度等待，只按 2 秒快速重排，不写入 `last_error`，也不占用失败退避；
    - 进程重启后会立即 claim 之前 pending 或 lease 已过期的 running job，实现崩溃恢复；
    - `Dispatcher` 仍保留在 `server.go` 中作为独立的内存队列组件（单元测试覆盖其去重/rerun 语义），HTTP server 与 worker 之间不再共享内存任务状态；
    - worker 执行前按 repo 名从 `repos` 表重新加载仓库基础信息，避免使用过期的 payload 快照。
@@ -211,7 +213,7 @@ golangci-lint run
 
 - `internal/rules` 是规则引擎的核心测试覆盖区域（当前约 90%），覆盖运算符、嵌套逻辑、glob/正则、check 状态、列表/计数条件、时间条件、配置校验和限制（`ParseConfig` 使用 yaml KnownFields 严格解析，未知字段/action 会报错）；
 - `internal/migrate` 测试旧配置转换、锚点/正则/取反、转换结果通过 `rules.ParseConfig` 校验以及错误情况；
-- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队（check_run 仅 completed）、Dispatcher 去重/rerun、持久化 job worker 重试/完成、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset 要求（merge method/审批/review thread/required status checks/required reviewers/extra approval）、`refresh`/`dequeue`/`requeue` 评论命令、默认分支无配置时的 PR 配置校验、默认分支 SHA 刷新和迁移 PR 创建；`internal/store` 测试覆盖 AcceptWebhook 原子事务/去重回滚、job claim/lease/retry/recovery、queue block、仓库锁、空闲仓库查询和清理；
+- `internal/bot` 测试覆盖 webhook 验签、delivery 去重、事件入队（check_run 仅 completed）、rescan 合并与扫描期间补扫、Dispatcher 去重/rerun、持久化 job worker 重试/完成、首页与 setup 页面、配置缓存、配置校验 check run、check run upsert、分支 ruleset 要求（merge method/审批/review thread/required status checks/required reviewers/extra approval）、`refresh`/`dequeue`/`requeue` 评论命令、默认分支无配置时的 PR 配置校验、默认分支 SHA 刷新和迁移 PR 创建；`internal/store` 测试覆盖 AcceptWebhook 原子事务/去重回滚、pending/running job 合并与补扫、job claim/lease/retry/recovery、queue block、仓库锁、空闲仓库查询和清理；
 - `internal/store` 测试覆盖 SQLite schema、repo/queue/delivery/config cache/check run 记录读写、跨时区时间点往返、旧 SQLite 文件一次性迁移和旧 job payload 解码。
 
 ## 修改指南

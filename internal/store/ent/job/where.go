@@ -74,6 +74,11 @@ func Payload(v string) predicate.Job {
 	return predicate.Job(sql.FieldEQ(FieldPayload, v))
 }
 
+// PendingPayload applies equality check predicate on the "pending_payload" field. It's identical to PendingPayloadEQ.
+func PendingPayload(v string) predicate.Job {
+	return predicate.Job(sql.FieldEQ(FieldPendingPayload, v))
+}
+
 // DedupKey applies equality check predicate on the "dedup_key" field. It's identical to DedupKeyEQ.
 func DedupKey(v string) predicate.Job {
 	return predicate.Job(sql.FieldEQ(FieldDedupKey, v))
@@ -247,6 +252,71 @@ func PayloadEqualFold(v string) predicate.Job {
 // PayloadContainsFold applies the ContainsFold predicate on the "payload" field.
 func PayloadContainsFold(v string) predicate.Job {
 	return predicate.Job(sql.FieldContainsFold(FieldPayload, v))
+}
+
+// PendingPayloadEQ applies the EQ predicate on the "pending_payload" field.
+func PendingPayloadEQ(v string) predicate.Job {
+	return predicate.Job(sql.FieldEQ(FieldPendingPayload, v))
+}
+
+// PendingPayloadNEQ applies the NEQ predicate on the "pending_payload" field.
+func PendingPayloadNEQ(v string) predicate.Job {
+	return predicate.Job(sql.FieldNEQ(FieldPendingPayload, v))
+}
+
+// PendingPayloadIn applies the In predicate on the "pending_payload" field.
+func PendingPayloadIn(vs ...string) predicate.Job {
+	return predicate.Job(sql.FieldIn(FieldPendingPayload, vs...))
+}
+
+// PendingPayloadNotIn applies the NotIn predicate on the "pending_payload" field.
+func PendingPayloadNotIn(vs ...string) predicate.Job {
+	return predicate.Job(sql.FieldNotIn(FieldPendingPayload, vs...))
+}
+
+// PendingPayloadGT applies the GT predicate on the "pending_payload" field.
+func PendingPayloadGT(v string) predicate.Job {
+	return predicate.Job(sql.FieldGT(FieldPendingPayload, v))
+}
+
+// PendingPayloadGTE applies the GTE predicate on the "pending_payload" field.
+func PendingPayloadGTE(v string) predicate.Job {
+	return predicate.Job(sql.FieldGTE(FieldPendingPayload, v))
+}
+
+// PendingPayloadLT applies the LT predicate on the "pending_payload" field.
+func PendingPayloadLT(v string) predicate.Job {
+	return predicate.Job(sql.FieldLT(FieldPendingPayload, v))
+}
+
+// PendingPayloadLTE applies the LTE predicate on the "pending_payload" field.
+func PendingPayloadLTE(v string) predicate.Job {
+	return predicate.Job(sql.FieldLTE(FieldPendingPayload, v))
+}
+
+// PendingPayloadContains applies the Contains predicate on the "pending_payload" field.
+func PendingPayloadContains(v string) predicate.Job {
+	return predicate.Job(sql.FieldContains(FieldPendingPayload, v))
+}
+
+// PendingPayloadHasPrefix applies the HasPrefix predicate on the "pending_payload" field.
+func PendingPayloadHasPrefix(v string) predicate.Job {
+	return predicate.Job(sql.FieldHasPrefix(FieldPendingPayload, v))
+}
+
+// PendingPayloadHasSuffix applies the HasSuffix predicate on the "pending_payload" field.
+func PendingPayloadHasSuffix(v string) predicate.Job {
+	return predicate.Job(sql.FieldHasSuffix(FieldPendingPayload, v))
+}
+
+// PendingPayloadEqualFold applies the EqualFold predicate on the "pending_payload" field.
+func PendingPayloadEqualFold(v string) predicate.Job {
+	return predicate.Job(sql.FieldEqualFold(FieldPendingPayload, v))
+}
+
+// PendingPayloadContainsFold applies the ContainsFold predicate on the "pending_payload" field.
+func PendingPayloadContainsFold(v string) predicate.Job {
+	return predicate.Job(sql.FieldContainsFold(FieldPendingPayload, v))
 }
 
 // DedupKeyEQ applies the EQ predicate on the "dedup_key" field.

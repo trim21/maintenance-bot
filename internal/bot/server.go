@@ -472,6 +472,10 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	s.submitWebhookJobs(w, r, deliveryID, &repo, []Job{job})
 }
 
+func isCoalescedRescanJob(job Job) bool {
+	return job.Key != "" && job.Repo.FullName != "" && job.Key == job.Repo.FullName+"#rescan"
+}
+
 func (s *Server) submitWebhookJobs(w http.ResponseWriter, r *http.Request, deliveryID string, repo *store.Repo, jobs []Job) {
 	if len(jobs) == 0 {
 		w.WriteHeader(http.StatusOK)
@@ -485,11 +489,16 @@ func (s *Server) submitWebhookJobs(w http.ResponseWriter, r *http.Request, deliv
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		inputs = append(inputs, store.JobInput{
+		input := store.JobInput{
 			Kind:        "webhook",
 			Payload:     string(payload),
 			AvailableAt: time.Now(),
-		})
+		}
+		if isCoalescedRescanJob(job) {
+			input.DedupKey = job.Key
+			input.Merge = mergeRescanPayloads
+		}
+		inputs = append(inputs, input)
 	}
 	inserted, err := s.store.AcceptWebhook(r.Context(), deliveryID, repo, inputs)
 	if err != nil {

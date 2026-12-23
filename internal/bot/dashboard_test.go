@@ -188,10 +188,13 @@ func TestDashboardFiltersByOwner(t *testing.T) {
 	if _, _, err := st.EnqueueJob(ctx, "webhook", `{"Repo":{"FullName":"alice/repo","Owner":"alice"},"FocusPR":2}`, "", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := st.EnqueueJob(ctx, "webhook", `{"Repo":{"FullName":"alice/repo","Owner":"alice"},"FocusPR":3}`, "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := st.EnqueueJob(ctx, "webhook", `{"Repo":{"FullName":"bob/repo","Owner":"bob"},"FocusPR":9}`, "", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 3; i++ {
 		job, err := st.ClaimJob(ctx, "test-worker", time.Minute)
 		if err != nil || job == nil {
 			t.Fatalf("ClaimJob = %+v, %v", job, err)
@@ -201,6 +204,9 @@ func TestDashboardFiltersByOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 		errText := payload.Repo.Owner + "-job-error"
+		if payload.Repo.Owner == "alice" && payload.FocusPR == 2 {
+			errText = ErrRepoLocked.Error()
+		}
 		if err := st.RetryJob(ctx, job.ID, "test-worker", errText, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -233,9 +239,9 @@ func TestDashboardFiltersByOwner(t *testing.T) {
 			t.Fatalf("dashboard missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"bob/repo", "bob-secret-blocker", "bob-job-error"} {
+	for _, unwanted := range []string{"bob/repo", "bob-secret-blocker", "bob-job-error", ErrRepoLocked.Error()} {
 		if strings.Contains(body, unwanted) {
-			t.Fatalf("dashboard leaked %q", unwanted)
+			t.Fatalf("dashboard should not show %q", unwanted)
 		}
 	}
 }

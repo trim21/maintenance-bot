@@ -17,6 +17,7 @@ func (Job) Fields() []ent.Field {
 		field.String("id"),
 		field.String("kind"),
 		field.String("payload"),
+		field.String("pending_payload").Default(""),
 		field.String("dedup_key").Default(""),
 		field.String("status"),
 		field.Int("attempts").Default(0),
