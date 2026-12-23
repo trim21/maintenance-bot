@@ -163,6 +163,7 @@ type Condition interface {
 
 - `fetchPRState`：
   - 获取 PR 详情；`Mergeable == nil` 时等待 500ms 重试一次；
+  - `HeadRepo` 来自 `pr.Head.Repo.FullName`，供 `head-repo` 条件使用；
   - `CompareCommits(baseSHA, headSHA)` 得到 `BehindBy` 作为 `CommitsBehind`；
   - `ListReviews` 翻完所有分页后按用户取最新非 `COMMENTED` 状态，得到批准者列表 `ApprovedBy` 和 request changes 者列表 `ChangesRequestedBy`；只有最新 `APPROVED` review 的 `commit_id` 等于当前 head SHA 且批准者通过 `GetPermissionLevel` 校验拥有写权限（admin/maintain/write）才计入 `ApprovedBy`；计数条件直接比较列表长度；
   - `ListCheckRunsForRef`（翻完所有分页）保留每个 name 的所有 check run 状态；再合并 `ListStatuses`（翻完所有分页，每个 context 最新一条，已被 check run 覆盖的同名 context 不重复加入）；

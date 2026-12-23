@@ -73,6 +73,39 @@ func TestFetchCommitsBehindUsesCurrentBaseBranch(t *testing.T) {
 	}
 }
 
+func TestFetchPRStateSetsHeadRepo(t *testing.T) {
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls/7":
+			return jsonHTTPResponse(req, http.StatusOK, `{"number":7,"state":"open","title":"Fork PR","head":{"sha":"head-sha","ref":"feature","repo":{"full_name":"fork/r"}},"base":{"sha":"base-sha","ref":"master"},"user":{"login":"alice"},"mergeable":true,"mergeable_state":"clean"}`), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/branches/master":
+			return jsonHTTPResponse(req, http.StatusOK, `{"name":"master","commit":{"sha":"base-sha"}}`), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/compare/base-sha...head-sha":
+			return jsonHTTPResponse(req, http.StatusOK, `{"behind_by":0}`), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls/7/reviews":
+			return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/commits/head-sha/check-runs":
+			return jsonHTTPResponse(req, http.StatusOK, `{"total_count":0,"check_runs":[]}`), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/commits/head-sha/statuses":
+			return jsonHTTPResponse(req, http.StatusOK, `[]`), nil
+		default:
+			t.Logf("unexpected request %s %s", req.Method, req.URL.Path)
+			return jsonHTTPResponse(req, http.StatusNotFound, `{"message":"Not Found"}`), nil
+		}
+	})
+	rest, err := github.NewClient(github.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _, err := fetchPRState(context.Background(), rest, nil, nil, "o", "r", 7)
+	if err != nil {
+		t.Fatalf("fetchPRState: %v", err)
+	}
+	if state.HeadRepo != "fork/r" {
+		t.Fatalf("HeadRepo = %q, want %q", state.HeadRepo, "fork/r")
+	}
+}
+
 func TestFetchReviewersRequiresWritePermissionOnCurrentHead(t *testing.T) {
 	var permissionChecks []string
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
