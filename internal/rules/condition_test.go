@@ -323,6 +323,13 @@ func TestConditionDepthLimit(t *testing.T) {
 	if _, err := ParseConditionList([]any{inner}); err == nil {
 		t.Fatal("expected depth error")
 	}
+	var nestedList any = "conflict"
+	for i := 0; i <= maxConditionDepth+1; i++ {
+		nestedList = []any{nestedList}
+	}
+	if _, err := ParseConditionList([]any{nestedList}); err == nil {
+		t.Fatal("expected depth error for nested lists")
+	}
 	for _, bad := range []string{"- check[lint] == bogus", "- check[lint] > success", "- check-success == lint"} {
 		if _, err := ParseConditionList([]any{bad}); err == nil {
 			t.Fatalf("expected parse error for %q", bad)
