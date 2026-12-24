@@ -217,11 +217,8 @@ func (c *checkCondition) String() string {
 }
 
 func isListField(field string) bool {
-	switch field {
-	case "labels", "approved-by", "changes-requested-by":
-		return true
-	}
-	return false
+	kind, ok := conditionFieldKind(field)
+	return ok && kind == fieldList
 }
 
 type membershipCondition struct {
@@ -277,26 +274,119 @@ func (c *membershipCondition) String() string {
 	return fmt.Sprintf("%s(%s, %s)", name, c.field, strconv.Quote(c.value))
 }
 
+type fieldKind int
+
+const (
+	fieldBool fieldKind = iota
+	fieldInt
+	fieldAge
+	fieldString
+	fieldList
+)
+
+func conditionFieldKind(field string) (fieldKind, bool) {
+	switch field {
+	case "conflict", "draft", "merged", "closed":
+		return fieldBool, true
+	case "commits-behind", "approved-count", "changes-requested-count", "review-threads-unresolved":
+		return fieldInt, true
+	case "created-at":
+		return fieldAge, true
+	case "base", "head", "head-repo", "author", "title":
+		return fieldString, true
+	case "labels", "approved-by", "changes-requested-by":
+		return fieldList, true
+	}
+	return 0, false
+}
+
+func operatorAllowed(kind fieldKind, op string) bool {
+	switch kind {
+	case fieldInt, fieldAge:
+		switch op {
+		case "==", "!=", ">", ">=", "<", "<=":
+			return true
+		}
+	case fieldString:
+		switch op {
+		case "==", "!=", "=~", "=*":
+			return true
+		}
+	case fieldList:
+		return op == "==" || op == "=~" || op == "=*"
+	}
+	return false
+}
+
+type exprKind int
+
+const (
+	exprCall exprKind = iota
+	exprAtom
+)
+
+const opSelf = "self"
+
+type exprNode struct {
+	kind  exprKind
+	op    string
+	args  []exprArg
+	raw   string
+	depth int
+}
+
+type argKind int
+
+const (
+	argToken argKind = iota
+	argQuoted
+	argExpr
+	argList
+)
+
+type exprArg struct {
+	kind  argKind
+	text  string
+	expr  *exprNode
+	items []exprArg
+}
+
 // ParseConditionList parses a YAML list of conditions as an implicit AND.
 func ParseConditionList(items []any) (Condition, error) {
-	if len(items) == 0 {
+	exprs, err := parseConditionListExprs(items, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(exprs) == 0 {
 		return &AndCondition{}, nil
 	}
-	if len(items) == 1 {
-		return parseConditionRaw(items[0], 0)
-	}
-	children := make([]Condition, 0, len(items))
+	return compileExpr(implicitAndExpr(exprs))
+}
+
+func parseConditionListExprs(items []any, depth int) ([]*exprNode, error) {
+	children := make([]*exprNode, 0, len(items))
 	for _, item := range items {
-		c, err := parseConditionRaw(item, 0)
+		child, err := parseConditionRaw(item, depth)
 		if err != nil {
 			return nil, err
 		}
-		children = append(children, c)
+		children = append(children, child)
 	}
-	return &AndCondition{Children: children}, nil
+	return children, nil
 }
 
-func parseConditionRaw(raw any, depth int) (Condition, error) {
+func implicitAndExpr(children []*exprNode) *exprNode {
+	if len(children) == 1 {
+		return children[0]
+	}
+	items := make([]exprArg, 0, len(children))
+	for _, child := range children {
+		items = append(items, exprArg{kind: argExpr, expr: child})
+	}
+	return &exprNode{op: "and", args: []exprArg{{kind: argList, items: items}}}
+}
+
+func parseConditionRaw(raw any, depth int) (*exprNode, error) {
 	if depth > maxConditionDepth {
 		return nil, fmt.Errorf("condition nesting exceeds %d", maxConditionDepth)
 	}
@@ -312,7 +402,7 @@ func parseConditionRaw(raw any, depth int) (Condition, error) {
 				return parseComposite(key, val, depth)
 			}
 		}
-		children := make([]Condition, 0, len(v))
+		children := make([]*exprNode, 0, len(v))
 		for key, val := range v {
 			c, err := parseComposite(key, val, depth)
 			if err != nil {
@@ -320,15 +410,19 @@ func parseConditionRaw(raw any, depth int) (Condition, error) {
 			}
 			children = append(children, c)
 		}
-		return &AndCondition{Children: children}, nil
+		return implicitAndExpr(children), nil
 	case []any:
-		return ParseConditionList(v)
+		children, err := parseConditionListExprs(v, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		return implicitAndExpr(children), nil
 	default:
 		return nil, fmt.Errorf("unsupported condition type %T", raw)
 	}
 }
 
-func parseComposite(key string, val any, depth int) (Condition, error) {
+func parseComposite(key string, val any, depth int) (*exprNode, error) {
 	switch key {
 	case "and", "or":
 		var items []any
@@ -340,7 +434,7 @@ func parseComposite(key string, val any, depth int) (Condition, error) {
 		default:
 			return nil, fmt.Errorf("%s condition expects a list, got %T", key, val)
 		}
-		children := make([]Condition, 0, len(items))
+		children := make([]*exprNode, 0, len(items))
 		for _, item := range items {
 			c, err := parseConditionRaw(item, depth+1)
 			if err != nil {
@@ -348,27 +442,21 @@ func parseComposite(key string, val any, depth int) (Condition, error) {
 			}
 			children = append(children, c)
 		}
-		if key == "and" {
-			return &AndCondition{Children: children}, nil
+		itemsArgs := make([]exprArg, 0, len(children))
+		for _, child := range children {
+			itemsArgs = append(itemsArgs, exprArg{kind: argExpr, expr: child})
 		}
-		return &OrCondition{Children: children}, nil
+		return &exprNode{op: key, args: []exprArg{{kind: argList, items: itemsArgs}}, depth: depth}, nil
 	case "not":
 		c, err := parseConditionRaw(val, depth+1)
 		if err != nil {
 			return nil, err
 		}
-		return &NotCondition{Child: c}, nil
+		return &exprNode{op: "not", args: []exprArg{{kind: argExpr, expr: c}}, depth: depth}, nil
 	default:
 		return nil, fmt.Errorf("unknown condition combinator %q", key)
 	}
 }
-
-var (
-	functionalConditionRegexp = regexp.MustCompile(`^(and|or|not)\s*\(`)
-	membershipConditionRegexp = regexp.MustCompile(`^(contains|matches|glob)\s*\(`)
-	leafConditionRegexp       = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9-]*)\s*(==|!=|>=|<=|=~|=\*|>|<)\s*(.+)$`)
-	checkConditionRegexp      = regexp.MustCompile("^check\\[((?:\"(?:[^\"\\\\]|\\\\.)*\")|(?:'(?:[^'\\\\]|\\\\.)*')|(?:\\x60[^\\x60]*\\x60)|(?:[^\\]]+))\\]\\s*(==|!=)\\s*(.+)$")
-)
 
 func parseCheckState(raw string) (CheckState, bool) {
 	switch CheckState(strings.ToLower(raw)) {
@@ -389,7 +477,7 @@ func parseCheckState(raw string) (CheckState, bool) {
 	}
 }
 
-func parseConditionString(raw string, depth int) (Condition, error) {
+func parseConditionString(raw string, depth int) (*exprNode, error) {
 	if depth > maxConditionDepth {
 		return nil, fmt.Errorf("condition nesting exceeds %d", maxConditionDepth)
 	}
@@ -397,11 +485,8 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 	if s == "" {
 		return nil, fmt.Errorf("empty condition")
 	}
-	if m := functionalConditionRegexp.FindStringSubmatch(s); m != nil {
-		return parseFunctionalCondition(m[1], s, depth, raw)
-	}
-	if m := membershipConditionRegexp.FindStringSubmatch(s); m != nil {
-		return parseMembershipCondition(m[1], s, raw)
+	if name, open, ok := parseCallPrefix(s); ok {
+		return parseCallExpr(name, open, s, depth, raw)
 	}
 	// Logical shorthand: "not conflict".
 	if strings.HasPrefix(s, "not ") {
@@ -409,131 +494,109 @@ func parseConditionString(raw string, depth int) (Condition, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &NotCondition{Child: inner}, nil
+		return &exprNode{op: "not", args: []exprArg{{kind: argExpr, expr: inner}}, raw: raw, depth: depth}, nil
 	}
-
-	if m := checkConditionRegexp.FindStringSubmatch(s); m != nil {
-		name := strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(m[1])))
-		if name == "" {
-			return nil, fmt.Errorf("condition %q: empty check name", raw)
-		}
-		state, ok := parseCheckState(strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(m[3]))))
-		if !ok {
-			return nil, fmt.Errorf("condition %q: invalid check state %q", raw, strings.TrimSpace(m[3]))
-		}
-		cond := Condition(&checkCondition{name: name, state: state})
-		if m[2] == "!=" {
-			cond = &NotCondition{Child: cond}
-		}
-		return cond, nil
-	}
-
-	m := leafConditionRegexp.FindStringSubmatch(s)
-	if m == nil {
-		switch s {
-		case "conflict", "draft", "merged", "closed":
-			return &boolCondition{field: s}, nil
-		default:
+	if idx, op := findTopLevelOperator(s); idx >= 0 {
+		left := strings.TrimSpace(s[:idx])
+		right := strings.TrimSpace(s[idx+len(op):])
+		if left == "" || right == "" {
 			return nil, fmt.Errorf("invalid condition %q", raw)
 		}
+		return &exprNode{
+			op:    op,
+			args:  []exprArg{parseScalarArg(left), parseScalarArg(right)},
+			raw:   raw,
+			depth: depth,
+		}, nil
 	}
+	return &exprNode{kind: exprAtom, op: opSelf, args: []exprArg{parseScalarArg(s)}, raw: raw, depth: depth}, nil
+}
 
-	field := m[1]
-	op := m[2]
-	value := strings.TrimSpace(m[3])
-	if value == "" {
-		return nil, fmt.Errorf("condition %q has empty value", raw)
-	}
-	value = stripOptionalQuotes(value)
-
-	var cond Condition
-	var err error
-
-	switch field {
-	case "commits-behind", "approved-count", "changes-requested-count", "review-threads-unresolved":
-		if op != "==" && op != "!=" && op != ">" && op != ">=" && op != "<" && op != "<=" {
-			return nil, fmt.Errorf("condition %q: numeric operator %q is not supported", raw, op)
-		}
-		var n int64
-		n, err = strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("condition %q: invalid integer %q", raw, value)
-		}
-		cond = &comparisonCondition{field: field, op: op, value: value, intValue: n}
-	case "created-at":
-		if !strings.HasSuffix(value, " ago") {
-			return nil, fmt.Errorf("condition %q: created-at only supports '<duration> ago'", raw)
-		}
-		var dur time.Duration
-		dur, err = parseAgeDuration(strings.TrimSuffix(value, " ago"))
-		if err != nil {
-			return nil, fmt.Errorf("condition %q: %w", raw, err)
-		}
-		if op != "==" && op != "!=" && op != ">" && op != ">=" && op != "<" && op != "<=" {
-			return nil, fmt.Errorf("condition %q: invalid date operator %q", raw, op)
-		}
-		cond = &comparisonCondition{field: field, op: op, value: value, duration: dur}
-	case "base", "head", "head-repo", "author", "title":
-		if op != "==" && op != "!=" && op != "=~" && op != "=*" {
-			return nil, fmt.Errorf("condition %q: invalid string operator %q", raw, op)
-		}
-		c := &comparisonCondition{field: field, op: op, value: value}
-		if op == "=~" || op == "=*" {
-			var re *regexp.Regexp
-			re, err = compilePattern(op, value)
-			if err != nil {
-				return nil, fmt.Errorf("condition %q: %w", raw, err)
+func parseCallPrefix(s string) (string, int, bool) {
+	i := 0
+	if i < len(s) && ((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z')) {
+		i++
+		for i < len(s) {
+			c := s[i]
+			if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
+				i++
+				continue
 			}
-			c.regex = re
-		}
-		cond = c
-	default:
-		return nil, fmt.Errorf("condition %q: unknown field %q", raw, field)
-	}
-	return cond, nil
-}
-
-func parseMembershipCondition(name, s, raw string) (Condition, error) {
-	open := strings.IndexByte(s, '(')
-	close, err := findMatchingParen(s, open)
-	if err != nil {
-		return nil, fmt.Errorf("condition %q: %w", raw, err)
-	}
-	if strings.TrimSpace(s[close+1:]) != "" {
-		return nil, fmt.Errorf("condition %q: unexpected trailing input after %s(...)", raw, name)
-	}
-	parts := splitTopLevel(strings.TrimSpace(s[open+1:close]), ',')
-	if len(parts) != 2 {
-		return nil, fmt.Errorf("condition %q: %s() requires exactly 2 arguments", raw, name)
-	}
-	field := strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(parts[0])))
-	if !isListField(field) {
-		return nil, fmt.Errorf("condition %q: unknown list field %q", raw, field)
-	}
-	value := stripOptionalQuotes(strings.TrimSpace(parts[1]))
-	if value == "" {
-		return nil, fmt.Errorf("condition %q: empty value", raw)
-	}
-	c := &membershipCondition{field: field, value: value}
-	switch name {
-	case "contains":
-		c.op = "=="
-	case "matches":
-		c.op = "=~"
-	case "glob":
-		c.op = "=*"
-	}
-	if c.op != "==" {
-		c.regex, err = compilePattern(c.op, value)
-		if err != nil {
-			return nil, fmt.Errorf("condition %q: %w", raw, err)
+			break
 		}
 	}
-	return c, nil
+	if i == 0 {
+		return "", 0, false
+	}
+	j := skipConditionSpace(s, i)
+	if j >= len(s) || s[j] != '(' {
+		return "", 0, false
+	}
+	return s[:i], j, true
 }
 
-func parseFunctionalCondition(name, s string, depth int, raw string) (Condition, error) {
-	open := strings.IndexByte(s, '(')
+func skipConditionSpace(s string, i int) int {
+	for i < len(s) {
+		switch s[i] {
+		case ' ', '\t', '\n', '\r', '\f':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func leadingOperator(s string) (string, int) {
+	for _, op := range []string{"==", "!=", ">=", "<=", "=~", "=*", ">", "<"} {
+		if strings.HasPrefix(s, op) {
+			return op, len(op)
+		}
+	}
+	return "", 0
+}
+
+func findTopLevelOperator(s string) (int, string) {
+	var quote byte
+	escaped := false
+	bracketDepth := 0
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' && quote != '`' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'', '`':
+			quote = ch
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		default:
+			if bracketDepth == 0 {
+				if op, _ := leadingOperator(s[i:]); op != "" {
+					return i, op
+				}
+			}
+		}
+	}
+	return -1, ""
+}
+
+func parseCallExpr(name string, open int, s string, depth int, raw string) (*exprNode, error) {
 	close, err := findMatchingParen(s, open)
 	if err != nil {
 		return nil, fmt.Errorf("condition %q: %w", raw, err)
@@ -542,56 +605,228 @@ func parseFunctionalCondition(name, s string, depth int, raw string) (Condition,
 		return nil, fmt.Errorf("condition %q: unexpected trailing input after %s(...)", raw, name)
 	}
 	body := strings.TrimSpace(s[open+1 : close])
-	switch name {
-	case "not":
-		if body == "" {
-			return nil, fmt.Errorf("condition %q: not() requires a condition", raw)
-		}
-		child, err := parseFunctionalArgument(body, depth+1, raw)
-		if err != nil {
-			return nil, err
-		}
-		return &NotCondition{Child: child}, nil
-	case "and", "or":
-		children, err := parseFunctionalArgs(body, depth, raw)
-		if err != nil {
-			return nil, err
-		}
-		if name == "and" {
-			return &AndCondition{Children: children}, nil
-		}
-		return &OrCondition{Children: children}, nil
-	default:
-		return nil, fmt.Errorf("condition %q: unknown function %q", raw, name)
+	args, err := parseCallArgs(body, depth, raw)
+	if err != nil {
+		return nil, err
 	}
+	e := &exprNode{op: name, args: args, raw: raw, depth: depth}
+	switch name {
+	case "and", "or":
+		args, err = normalizeLogicalArgs(e)
+		if err != nil {
+			return nil, err
+		}
+		e.args = args
+	case "not":
+		args, err = normalizeNotArgs(e)
+		if err != nil {
+			return nil, err
+		}
+		e.args = args
+	}
+	return e, nil
 }
 
-func parseFunctionalArgs(body string, depth int, raw string) ([]Condition, error) {
-	body = strings.TrimSpace(body)
-	if body == "" {
-		return nil, fmt.Errorf("condition %q: %s() requires conditions", raw, "and/or")
+func normalizeLogicalArgs(e *exprNode) ([]exprArg, error) {
+	if len(e.args) == 0 {
+		return nil, fmt.Errorf("condition %q: %s() requires conditions", e.raw, "and/or")
 	}
-	if strings.HasPrefix(body, "[") {
-		end, err := findMatchingBracket(body, 0)
+	if e.args[0].kind == argList {
+		if len(e.args) != 1 {
+			return nil, fmt.Errorf("condition %q: unexpected trailing input after list", e.raw)
+		}
+		items, err := normalizeConditionArgs(e.args[0].items, e.depth, e.raw)
 		if err != nil {
-			return nil, fmt.Errorf("condition %q: %w", raw, err)
+			return nil, err
 		}
-		if strings.TrimSpace(body[end+1:]) != "" {
-			return nil, fmt.Errorf("condition %q: unexpected trailing input after list", raw)
+		return []exprArg{{kind: argList, items: items}}, nil
+	}
+	items, err := normalizeConditionArgs(e.args, e.depth, e.raw)
+	if err != nil {
+		return nil, err
+	}
+	return []exprArg{{kind: argList, items: items}}, nil
+}
+
+func normalizeNotArgs(e *exprNode) ([]exprArg, error) {
+	if len(e.args) != 1 {
+		return nil, fmt.Errorf("condition %q: not() requires a condition", e.raw)
+	}
+	return normalizeConditionArgs(e.args, e.depth, e.raw)
+}
+
+func normalizeConditionArgs(args []exprArg, depth int, raw string) ([]exprArg, error) {
+	items := make([]exprArg, 0, len(args))
+	for _, arg := range args {
+		switch arg.kind {
+		case argExpr:
+			items = append(items, arg)
+		case argToken, argQuoted:
+			if arg.text == "" {
+				return nil, fmt.Errorf("condition %q: empty condition argument", raw)
+			}
+			expr, err := parseConditionString(arg.text, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, exprArg{kind: argExpr, expr: expr})
+		default:
+			return nil, fmt.Errorf("condition %q: invalid condition argument", raw)
 		}
-		body = strings.TrimSpace(body[1:end])
-		if body == "" {
-			return []Condition{}, nil
-		}
+	}
+	return items, nil
+}
+
+func parseCallArgs(body string, depth int, raw string) ([]exprArg, error) {
+	if body == "" {
+		return nil, nil
 	}
 	parts := splitTopLevel(body, ',')
-	children := make([]Condition, 0, len(parts))
+	args := make([]exprArg, 0, len(parts))
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			return nil, fmt.Errorf("condition %q: empty condition argument", raw)
 		}
-		child, err := parseFunctionalArgument(part, depth+1, raw)
+		arg, err := parseArg(part, depth+1, raw)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, arg)
+	}
+	return args, nil
+}
+
+func parseArg(text string, depth int, raw string) (exprArg, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return exprArg{}, fmt.Errorf("condition %q: empty condition argument", raw)
+	}
+	if strings.HasPrefix(text, "[") {
+		end, err := findMatchingBracket(text, 0)
+		if err != nil {
+			return exprArg{}, fmt.Errorf("condition %q: %w", raw, err)
+		}
+		if strings.TrimSpace(text[end+1:]) != "" {
+			return exprArg{}, fmt.Errorf("condition %q: unexpected trailing input after list", raw)
+		}
+		inner := strings.TrimSpace(text[1:end])
+		if inner == "" {
+			return exprArg{kind: argList}, nil
+		}
+		parts := splitTopLevel(inner, ',')
+		items := make([]exprArg, 0, len(parts))
+		for _, part := range parts {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				return exprArg{}, fmt.Errorf("condition %q: empty condition argument", raw)
+			}
+			item, err := parseArgItem(part, depth, raw)
+			if err != nil {
+				return exprArg{}, err
+			}
+			items = append(items, item)
+		}
+		return exprArg{kind: argList, items: items}, nil
+	}
+	return parseScalarOrCallArg(text, depth)
+}
+
+func parseArgItem(text string, depth int, raw string) (exprArg, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return exprArg{}, fmt.Errorf("condition %q: empty condition argument", raw)
+	}
+	return parseScalarOrCallArg(text, depth)
+}
+
+func parseScalarOrCallArg(text string, depth int) (exprArg, error) {
+	if _, _, ok := parseCallPrefix(text); ok {
+		expr, err := parseConditionString(text, depth)
+		if err != nil {
+			return exprArg{}, err
+		}
+		return exprArg{kind: argExpr, expr: expr}, nil
+	}
+	return parseScalarArg(text), nil
+}
+
+func parseScalarArg(text string) exprArg {
+	text = strings.TrimSpace(text)
+	unquoted := stripOptionalQuotes(text)
+	if unquoted != text {
+		return exprArg{kind: argQuoted, text: unquoted}
+	}
+	return exprArg{kind: argToken, text: text}
+}
+
+func membershipOperator(name string) (string, bool) {
+	switch name {
+	case "contains":
+		return "==", true
+	case "matches":
+		return "=~", true
+	case "glob":
+		return "=*", true
+	}
+	return "", false
+}
+
+func compileExpr(e *exprNode) (Condition, error) {
+	if e.kind == exprAtom {
+		return compileBoolExpr(e)
+	}
+	switch e.op {
+	case "and", "or":
+		children, err := compileLogicalExpr(e)
+		if err != nil {
+			return nil, err
+		}
+		if e.op == "and" {
+			return &AndCondition{Children: children}, nil
+		}
+		return &OrCondition{Children: children}, nil
+	case "not":
+		if len(e.args) != 1 || e.args[0].kind != argExpr {
+			return nil, fmt.Errorf("condition %q: not() requires a condition", e.raw)
+		}
+		child, err := compileExpr(e.args[0].expr)
+		if err != nil {
+			return nil, err
+		}
+		return &NotCondition{Child: child}, nil
+	case "contains", "matches", "glob":
+		return compileMembershipExpr(e)
+	case "==", "!=", ">", ">=", "<", "<=", "=~", "=*":
+		return compileComparisonExpr(e)
+	default:
+		return nil, fmt.Errorf("condition %q: unknown function %q", e.raw, e.op)
+	}
+}
+
+func compileBoolExpr(e *exprNode) (Condition, error) {
+	if len(e.args) != 1 || e.args[0].kind != argToken {
+		return nil, fmt.Errorf("invalid condition %q", e.raw)
+	}
+	field := e.args[0].text
+	kind, ok := conditionFieldKind(field)
+	if !ok || kind != fieldBool {
+		return nil, fmt.Errorf("invalid condition %q", e.raw)
+	}
+	return &boolCondition{field: field}, nil
+}
+
+func compileLogicalExpr(e *exprNode) ([]Condition, error) {
+	if len(e.args) != 1 || e.args[0].kind != argList {
+		return nil, fmt.Errorf("condition %q: %s() requires a condition list", e.raw, "and/or")
+	}
+	items := e.args[0].items
+	children := make([]Condition, 0, len(items))
+	for _, item := range items {
+		if item.kind != argExpr {
+			return nil, fmt.Errorf("condition %q: invalid condition argument", e.raw)
+		}
+		child, err := compileExpr(item.expr)
 		if err != nil {
 			return nil, err
 		}
@@ -600,12 +835,139 @@ func parseFunctionalArgs(body string, depth int, raw string) ([]Condition, error
 	return children, nil
 }
 
-func parseFunctionalArgument(raw string, depth int, wholeRaw string) (Condition, error) {
-	arg := strings.TrimSpace(stripOptionalQuotes(strings.TrimSpace(raw)))
-	if arg == "" {
-		return nil, fmt.Errorf("condition %q: empty condition argument", wholeRaw)
+func isScalarArg(arg exprArg) bool {
+	return arg.kind == argToken || arg.kind == argQuoted
+}
+
+func compileMembershipExpr(e *exprNode) (Condition, error) {
+	if len(e.args) != 2 || !isScalarArg(e.args[0]) || !isScalarArg(e.args[1]) {
+		return nil, fmt.Errorf("condition %q: %s() requires exactly 2 arguments", e.raw, e.op)
 	}
-	return parseConditionString(arg, depth)
+	field := strings.TrimSpace(e.args[0].text)
+	if !isListField(field) {
+		return nil, fmt.Errorf("condition %q: unknown list field %q", e.raw, field)
+	}
+	value := e.args[1].text
+	if value == "" {
+		return nil, fmt.Errorf("condition %q: empty value", e.raw)
+	}
+	op, ok := membershipOperator(e.op)
+	if !ok {
+		return nil, fmt.Errorf("condition %q: unknown function %q", e.raw, e.op)
+	}
+	c := &membershipCondition{field: field, op: op, value: value}
+	if op != "==" {
+		re, err := compilePattern(op, value)
+		if err != nil {
+			return nil, fmt.Errorf("condition %q: %w", e.raw, err)
+		}
+		c.regex = re
+	}
+	return c, nil
+}
+
+func compileComparisonExpr(e *exprNode) (Condition, error) {
+	if len(e.args) != 2 || e.args[0].kind != argToken || !isScalarArg(e.args[1]) {
+		return nil, fmt.Errorf("invalid condition %q", e.raw)
+	}
+	field := e.args[0].text
+	value := e.args[1].text
+	if value == "" {
+		return nil, fmt.Errorf("condition %q has empty value", e.raw)
+	}
+	if strings.HasPrefix(field, "check[") {
+		return compileCheckExpr(e, field, value)
+	}
+	kind, ok := conditionFieldKind(field)
+	if !ok {
+		return nil, fmt.Errorf("condition %q: unknown field %q", e.raw, field)
+	}
+	if kind == fieldBool || kind == fieldList {
+		return nil, fmt.Errorf("condition %q: unknown field %q", e.raw, field)
+	}
+	switch kind {
+	case fieldInt:
+		if !operatorAllowed(kind, e.op) {
+			return nil, fmt.Errorf("condition %q: numeric operator %q is not supported", e.raw, e.op)
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("condition %q: invalid integer %q", e.raw, value)
+		}
+		return &comparisonCondition{field: field, op: e.op, value: value, intValue: n}, nil
+	case fieldAge:
+		if !strings.HasSuffix(value, " ago") {
+			return nil, fmt.Errorf("condition %q: created-at only supports '<duration> ago'", e.raw)
+		}
+		dur, err := parseAgeDuration(strings.TrimSuffix(value, " ago"))
+		if err != nil {
+			return nil, fmt.Errorf("condition %q: %w", e.raw, err)
+		}
+		if !operatorAllowed(kind, e.op) {
+			return nil, fmt.Errorf("condition %q: invalid date operator %q", e.raw, e.op)
+		}
+		return &comparisonCondition{field: field, op: e.op, value: value, duration: dur}, nil
+	case fieldString:
+		if !operatorAllowed(kind, e.op) {
+			return nil, fmt.Errorf("condition %q: invalid string operator %q", e.raw, e.op)
+		}
+		c := &comparisonCondition{field: field, op: e.op, value: value}
+		if e.op == "=~" || e.op == "=*" {
+			re, err := compilePattern(e.op, value)
+			if err != nil {
+				return nil, fmt.Errorf("condition %q: %w", e.raw, err)
+			}
+			c.regex = re
+		}
+		return c, nil
+	default:
+		return nil, fmt.Errorf("condition %q: unknown field %q", e.raw, field)
+	}
+}
+
+func compileCheckExpr(e *exprNode, field, value string) (Condition, error) {
+	name, ok := parseCheckField(field)
+	if !ok {
+		return nil, fmt.Errorf("invalid condition %q", e.raw)
+	}
+	if name == "" {
+		return nil, fmt.Errorf("condition %q: empty check name", e.raw)
+	}
+	if e.op != "==" && e.op != "!=" {
+		return nil, fmt.Errorf("invalid condition %q", e.raw)
+	}
+	state, ok := parseCheckState(strings.TrimSpace(value))
+	if !ok {
+		return nil, fmt.Errorf("condition %q: invalid check state %q", e.raw, strings.TrimSpace(value))
+	}
+	cond := Condition(&checkCondition{name: name, state: state})
+	if e.op == "!=" {
+		cond = &NotCondition{Child: cond}
+	}
+	return cond, nil
+}
+
+func parseCheckField(field string) (string, bool) {
+	if !strings.HasPrefix(field, "check[") || !strings.HasSuffix(field, "]") {
+		return "", false
+	}
+	inner := field[len("check[") : len(field)-1]
+	if inner == "" {
+		return "", false
+	}
+	switch inner[0] {
+	case '"', '\'', '`':
+		unquoted := stripOptionalQuotes(inner)
+		if unquoted == inner {
+			return "", false
+		}
+		return strings.TrimSpace(unquoted), true
+	default:
+		if strings.Contains(inner, "]") {
+			return "", false
+		}
+		return strings.TrimSpace(inner), true
+	}
 }
 
 func findMatchingParen(s string, open int) (int, error) {
