@@ -2,7 +2,6 @@ package bot
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -295,48 +294,56 @@ func (e *Engine) defaultBranchConfigChanged(ctx context.Context, rest *github.Cl
 	if oldSHA == "" || newSHA == "" {
 		return true, nil
 	}
-	oldContent, oldExists, err := e.readConfigAt(ctx, rest, repo, oldSHA)
+	oldResult, oldConfigErr, err := e.readConfigAt(ctx, rest, repo, oldSHA)
 	if err != nil {
-		if errors.Is(err, ErrInvalidConfig) {
-			return true, nil
-		}
 		return false, err
 	}
-	newContent, newExists, err := e.readConfigAt(ctx, rest, repo, newSHA)
-	if err != nil {
-		if errors.Is(err, ErrInvalidConfig) {
-			return true, nil
-		}
-		return false, err
-	}
-	if oldExists != newExists {
+	if oldConfigErr != nil {
 		return true, nil
 	}
-	return oldExists && oldContent != newContent, nil
+	newResult, newConfigErr, err := e.readConfigAt(ctx, rest, repo, newSHA)
+	if err != nil {
+		return false, err
+	}
+	if newConfigErr != nil {
+		return true, nil
+	}
+	if oldResult.exists != newResult.exists {
+		return true, nil
+	}
+	return oldResult.exists && oldResult.content != newResult.content, nil
 }
 
-func (e *Engine) readConfigAt(ctx context.Context, rest *github.Client, repo *store.Repo, sha string) (string, bool, error) {
+type configAtResult struct {
+	content string
+	exists  bool
+}
+
+func (e *Engine) readConfigAt(ctx context.Context, rest *github.Client, repo *store.Repo, sha string) (*configAtResult, *ConfigError, error) {
 	if e.store != nil {
 		content, ok, err := e.store.GetConfigCache(ctx, repo.FullName, sha, e.configPath)
 		if err != nil {
 			log.Warn().Err(err).Str("repo", repo.FullName).Str("sha", sha).Msg("read config cache failed")
 		} else if ok {
-			return content, true, nil
+			return &configAtResult{content: content, exists: true}, nil, nil
 		}
 	}
-	content, err := fetchConfigContent(ctx, rest, repo.Owner, repo.Name, sha, e.configPath)
-	if errors.Is(err, ErrConfigNotFound) {
-		return "", false, nil
-	}
+	content, configErr, err := fetchConfigContent(ctx, rest, repo.Owner, repo.Name, sha, e.configPath)
 	if err != nil {
-		return "", false, err
+		return nil, nil, err
+	}
+	if configErr != nil {
+		if configErr.kind == ConfigErrorNotFound {
+			return &configAtResult{}, nil, nil
+		}
+		return nil, configErr, nil
 	}
 	if e.store != nil {
 		if putErr := e.store.PutConfigCache(ctx, repo.FullName, sha, e.configPath, content); putErr != nil {
 			log.Warn().Err(putErr).Str("repo", repo.FullName).Str("sha", sha).Msg("save config cache failed")
 		}
 	}
-	return content, true, nil
+	return &configAtResult{content: content, exists: true}, nil, nil
 }
 
 func (e *Engine) finishRescanQueues(ctx context.Context, repo *store.Repo, cp *clientPair, firstErr error, trigger *queueTriggerState) error {
@@ -354,18 +361,15 @@ func (e *Engine) finishRescanQueues(ctx context.Context, repo *store.Repo, cp *c
 		return err
 	}
 	defer unlock()
-	cfg, err := e.loadConfig(ctx, cp.rest, repo)
-	if errors.Is(err, ErrConfigNotFound) {
-		return firstErr
-	}
+	cfg, configErr, err := e.loadConfig(ctx, cp.rest, repo)
 	if err != nil {
-		if errors.Is(err, ErrInvalidConfig) {
-			return firstErr
-		}
 		if firstErr != nil {
 			return firstErr
 		}
 		return err
+	}
+	if configErr != nil {
+		return firstErr
 	}
 	if trigger == nil {
 		if err := e.processQueues(ctx, repo, cp, cfg); err != nil && firstErr == nil {

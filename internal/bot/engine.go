@@ -33,10 +33,10 @@ type clientPair struct {
 }
 
 type cachedConfig struct {
-	sha  string
-	path string
-	cfg  *rules.Config
-	err  error
+	sha       string
+	path      string
+	cfg       *rules.Config
+	configErr *ConfigError
 }
 
 type Engine struct {
@@ -135,7 +135,7 @@ func (e *Engine) InvalidateConfig(fullName string) {
 	e.queuePlanMu.Unlock()
 }
 
-func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *store.Repo) (*rules.Config, error) {
+func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *store.Repo) (*rules.Config, *ConfigError, error) {
 	sha := repo.DefaultBranchSHA
 	if sha == "" {
 		ref := repo.DefaultBranch
@@ -159,25 +159,23 @@ func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *stor
 	e.cfgMu.Lock()
 	if cached, ok := e.cfgCache[repo.FullName]; ok && cached.sha == sha && cached.path == e.configPath {
 		e.cfgMu.Unlock()
-		return cached.cfg, cached.err
+		return cached.cfg, cached.configErr, nil
 	}
 	e.cfgMu.Unlock()
 
 	var cfg *rules.Config
+	var configErr *ConfigError
 	var err error
 	if sha != "" && e.store != nil {
 		content, ok, cacheErr := e.store.GetConfigCache(ctx, repo.FullName, sha, e.configPath)
 		if cacheErr != nil {
 			log.Warn().Err(cacheErr).Str("repo", repo.FullName).Str("sha", sha).Msg("read config cache failed")
 		} else if ok {
-			cfg, err = rules.ParseConfig([]byte(content))
-			if err != nil {
-				err = fmt.Errorf("%w: parse cached config %s/%s@%s %s: %w", ErrInvalidConfig, repo.Owner, repo.Name, sha, e.configPath, err)
-			}
+			cfg, configErr = parseConfigContent(content, fmt.Sprintf("parse cached config %s/%s@%s %s", repo.Owner, repo.Name, sha, e.configPath))
 		}
 	}
 
-	if cfg == nil && err == nil {
+	if cfg == nil && configErr == nil && err == nil {
 		ref := sha
 		if ref == "" {
 			ref = repo.DefaultBranch
@@ -185,14 +183,14 @@ func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *stor
 				ref = "master"
 			}
 		}
-		content, fetchErr := fetchConfigContent(ctx, rest, repo.Owner, repo.Name, ref, e.configPath)
+		content, fetchConfigErr, fetchErr := fetchConfigContent(ctx, rest, repo.Owner, repo.Name, ref, e.configPath)
 		if fetchErr != nil {
 			err = fetchErr
+		} else if fetchConfigErr != nil {
+			configErr = fetchConfigErr
 		} else {
-			cfg, err = rules.ParseConfig([]byte(content))
-			if err != nil {
-				err = fmt.Errorf("%w: parse config %s/%s %s: %w", ErrInvalidConfig, repo.Owner, repo.Name, e.configPath, err)
-			} else if sha != "" && e.store != nil {
+			cfg, configErr = parseConfigContent(content, fmt.Sprintf("parse config %s/%s %s", repo.Owner, repo.Name, e.configPath))
+			if configErr == nil && sha != "" && e.store != nil {
 				if putErr := e.store.PutConfigCache(ctx, repo.FullName, sha, e.configPath, content); putErr != nil {
 					log.Warn().Err(putErr).Str("repo", repo.FullName).Str("sha", sha).Msg("save config cache failed")
 				}
@@ -200,12 +198,20 @@ func (e *Engine) loadConfig(ctx context.Context, rest *github.Client, repo *stor
 		}
 	}
 
-	if err == nil || errors.Is(err, ErrConfigNotFound) {
+	if err == nil && (configErr == nil || configErr.kind == ConfigErrorNotFound) {
 		e.cfgMu.Lock()
-		e.cfgCache[repo.FullName] = cachedConfig{sha: sha, path: e.configPath, cfg: cfg, err: err}
+		e.cfgCache[repo.FullName] = cachedConfig{sha: sha, path: e.configPath, cfg: cfg, configErr: configErr}
 		e.cfgMu.Unlock()
 	}
-	return cfg, err
+	return cfg, configErr, err
+}
+
+func parseConfigContent(content, context string) (*rules.Config, *ConfigError) {
+	cfg, err := rules.ParseConfig([]byte(content))
+	if err != nil {
+		return nil, configInvalidError("%s: %v", context, err)
+	}
+	return cfg, nil
 }
 
 func (e *Engine) ProcessPR(ctx context.Context, repo *store.Repo, number int, newCommit bool) error {
@@ -218,24 +224,27 @@ type PRDebugResult struct {
 	Evaluations []rules.RuleEvaluation
 }
 
-func (e *Engine) DebugPR(ctx context.Context, repo *store.Repo, number int) (*PRDebugResult, error) {
+func (e *Engine) DebugPR(ctx context.Context, repo *store.Repo, number int) (*PRDebugResult, *ConfigError, error) {
 	cp, err := e.getClients(repo.InstallationID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cfg, err := e.loadConfig(ctx, cp.rest, repo)
+	cfg, configErr, err := e.loadConfig(ctx, cp.rest, repo)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if configErr != nil {
+		return nil, configErr, nil
 	}
 	state, _, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, repo.Owner, repo.Name, number)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return &PRDebugResult{
 		Config:      cfg,
 		State:       state,
 		Evaluations: rules.EvaluateRules(cfg, state),
-	}, nil
+	}, nil, nil
 }
 
 func (e *Engine) SyncInstallation(ctx context.Context, installationID int64) ([]store.Repo, error) {
@@ -302,16 +311,15 @@ func (e *Engine) RequeuePR(ctx context.Context, repo *store.Repo, number int) er
 	if err != nil {
 		return err
 	}
-	cfg, err := e.loadConfig(ctx, cp.rest, repo)
-	if errors.Is(err, ErrConfigNotFound) {
-		return nil
-	}
-	if errors.Is(err, ErrInvalidConfig) {
-		e.reportInvalidConfig(ctx, cp.rest, repo, number, err)
-		return nil
-	}
+	cfg, configErr, err := e.loadConfig(ctx, cp.rest, repo)
 	if err != nil {
 		return err
+	}
+	if configErr != nil {
+		if configErr.kind != ConfigErrorNotFound {
+			e.reportInvalidConfig(ctx, cp.rest, repo, number, configErr)
+		}
+		return nil
 	}
 	state, _, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, repo.Owner, repo.Name, number)
 	if err != nil {
@@ -363,16 +371,15 @@ func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) er
 	if err != nil {
 		return err
 	}
-	cfg, err := e.loadConfig(ctx, cp.rest, repo)
-	if errors.Is(err, ErrConfigNotFound) {
-		return nil
-	}
-	if errors.Is(err, ErrInvalidConfig) {
-		e.reportInvalidConfig(ctx, cp.rest, repo, number, err)
-		return nil
-	}
+	cfg, configErr, err := e.loadConfig(ctx, cp.rest, repo)
 	if err != nil {
 		return err
+	}
+	if configErr != nil {
+		if configErr.kind != ConfigErrorNotFound {
+			e.reportInvalidConfig(ctx, cp.rest, repo, number, configErr)
+		}
+		return nil
 	}
 	state, pr, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, repo.Owner, repo.Name, number)
 	if err != nil {
@@ -388,7 +395,7 @@ func (e *Engine) DequeuePR(ctx context.Context, repo *store.Repo, number int) er
 	return nil
 }
 
-func (e *Engine) reportInvalidConfig(ctx context.Context, rest *github.Client, repo *store.Repo, number int, configErr error) {
+func (e *Engine) reportInvalidConfig(ctx context.Context, rest *github.Client, repo *store.Repo, number int, configErr *ConfigError) {
 	pr, _, err := rest.PullRequests.Get(ctx, repo.Owner, repo.Name, number)
 	if err != nil {
 		if !isNotFound(err) {
@@ -442,31 +449,31 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 	}
 	owner, name := repo.Owner, repo.Name
 
-	cfg, err := e.loadConfig(ctx, cp.rest, repo)
-	if errors.Is(err, ErrConfigNotFound) {
-		log.Debug().Str("repo", repo.FullName).Str("path", e.configPath).Msg("config not found, skip rule evaluation")
-		// A repository may not have a config on its default branch yet. PRs that
-		// introduce or modify the config still need configuration validation.
-		pr, _, getErr := cp.rest.PullRequests.Get(ctx, owner, name, number)
-		if getErr != nil {
-			if !isNotFound(getErr) {
-				log.Warn().Err(getErr).Str("repo", repo.FullName).Int("pr", number).Msg("get pull request for config check failed")
-			}
-			return nil
-		}
-		if headSHA := pr.GetHead().GetSHA(); headSHA != "" {
-			if _, checkErr := checkPRConfig(ctx, cp.rest, e.store, repo.FullName, owner, name, number, headSHA, e.configPath); checkErr != nil {
-				log.Warn().Err(checkErr).Str("repo", repo.FullName).Int("pr", number).Msg("check PR config failed")
-			}
-		}
-		return nil
-	}
+	cfg, configErr, err := e.loadConfig(ctx, cp.rest, repo)
 	if err != nil {
-		if errors.Is(err, ErrInvalidConfig) {
-			e.reportInvalidConfig(ctx, cp.rest, repo, number, err)
+		return err
+	}
+	if configErr != nil {
+		if configErr.kind == ConfigErrorNotFound {
+			log.Debug().Str("repo", repo.FullName).Str("path", e.configPath).Msg("config not found, skip rule evaluation")
+			// A repository may not have a config on its default branch yet. PRs that
+			// introduce or modify the config still need configuration validation.
+			pr, _, getErr := cp.rest.PullRequests.Get(ctx, owner, name, number)
+			if getErr != nil {
+				if !isNotFound(getErr) {
+					log.Warn().Err(getErr).Str("repo", repo.FullName).Int("pr", number).Msg("get pull request for config check failed")
+				}
+				return nil
+			}
+			if headSHA := pr.GetHead().GetSHA(); headSHA != "" {
+				if _, checkErr := checkPRConfig(ctx, cp.rest, e.store, repo.FullName, owner, name, number, headSHA, e.configPath); checkErr != nil {
+					return checkErr
+				}
+			}
 			return nil
 		}
-		return err
+		e.reportInvalidConfig(ctx, cp.rest, repo, number, configErr)
+		return nil
 	}
 
 	state, pr, err := fetchPRState(ctx, cp.rest, cp.v4, cfg, owner, name, number)
@@ -509,7 +516,7 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 		var checkErr error
 		configStatus, checkErr = checkPRConfig(ctx, cp.rest, e.store, repo.FullName, owner, name, number, headSHA, e.configPath)
 		if checkErr != nil {
-			log.Warn().Err(checkErr).Str("repo", repo.FullName).Int("pr", number).Msg("check PR config failed")
+			return checkErr
 		}
 		title, summary := rules.RenderSummary(evaluated)
 		if err := createSummaryCheck(ctx, cp.rest, e.store, repo.FullName, owner, name, headSHA, title, summary); err != nil {

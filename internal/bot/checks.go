@@ -2,7 +2,6 @@ package bot
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -87,18 +86,21 @@ func checkPRConfig(ctx context.Context, rest *github.Client, st *store.Store, re
 		return configCheckNotChanged, nil
 	}
 
-	content, err := fetchConfigContent(ctx, rest, owner, repo, headSHA, configPath)
-	if errors.Is(err, ErrConfigNotFound) {
-		checkErr := upsertCheckRun(ctx, rest, st, repoFullName, owner, repo, headSHA, checkRunConfiguration,
-			"Configuration file removed",
-			fmt.Sprintf("`%s` was removed in this pull request.", configPath),
-			"neutral")
-		return configCheckRemoved, checkErr
-	}
+	content, configErr, err := fetchConfigContent(ctx, rest, owner, repo, headSHA, configPath)
 	if err != nil {
+		return configCheckNotChanged, err
+	}
+	if configErr != nil {
+		if configErr.kind == ConfigErrorNotFound {
+			checkErr := upsertCheckRun(ctx, rest, st, repoFullName, owner, repo, headSHA, checkRunConfiguration,
+				"Configuration file removed",
+				fmt.Sprintf("`%s` was removed in this pull request.", configPath),
+				"neutral")
+			return configCheckRemoved, checkErr
+		}
 		checkErr := upsertCheckRun(ctx, rest, st, repoFullName, owner, repo, headSHA, checkRunConfiguration,
 			"Invalid configuration file",
-			fmt.Sprintf("Failed to read `%s`:\n\n```\n%s\n```", configPath, err.Error()),
+			fmt.Sprintf("Failed to read `%s`:\n\n```\n%s\n```", configPath, configErr.Error()),
 			"failure")
 		return configCheckInvalid, checkErr
 	}

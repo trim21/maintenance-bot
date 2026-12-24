@@ -295,14 +295,19 @@ func (d *dashboard) handlePRDebug(w http.ResponseWriter, r *http.Request) {
 			renderPRDebug(w, http.StatusOK, view)
 			return
 		}
-		result, err := d.engine.DebugPR(ctx, repo, pr)
-		if errors.Is(err, ErrConfigNotFound) {
-			view.Error = "repository has no config file on the default branch"
+		result, configErr, err := d.engine.DebugPR(ctx, repo, pr)
+		if err != nil {
+			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", pr).Msg("debug PR failed")
+			view.Error = err.Error()
 			renderPRDebug(w, http.StatusOK, view)
 			return
 		}
-		if err != nil {
-			view.Error = err.Error()
+		if configErr != nil {
+			if configErr.kind == ConfigErrorNotFound {
+				view.Error = "repository has no config file on the default branch"
+			} else {
+				view.Error = configErr.Error()
+			}
 			renderPRDebug(w, http.StatusOK, view)
 			return
 		}

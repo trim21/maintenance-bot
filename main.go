@@ -13,6 +13,7 @@ import (
 	"github.com/palantir/go-githubapp/githubapp"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/trim21/errgo"
 
 	"github.com/trim21/maintenance-bot/internal/bot"
 	"github.com/trim21/maintenance-bot/internal/store"
@@ -21,6 +22,7 @@ import (
 func main() {
 	zerolog.TimeFieldFormat = time.RFC3339Nano
 	zerolog.MessageFieldName = "msg"
+	zerolog.ErrorMarshalFunc = errgo.ZerologErrorMarshaler
 
 	args := os.Args[1:]
 	switch {
@@ -104,15 +106,18 @@ func runMigrate(args []string) {
 	if err != nil {
 		log.Fatal().Err(err).Msg("create github client")
 	}
-	converted, prURL, err := bot.MigrateRepo(ctx, clients, opts)
+	result, migrateErr, err := bot.MigrateRepo(ctx, clients, opts)
 	if err != nil {
 		log.Fatal().Err(err).Str("repo", opts.Repo).Msg("migrate failed")
 	}
+	if migrateErr != nil {
+		log.Fatal().Err(migrateErr).Str("repo", opts.Repo).Msg("migrate failed")
+	}
 	if opts.DryRun {
-		_, _ = os.Stdout.Write(converted)
+		_, _ = os.Stdout.Write(result.Content)
 		return
 	}
-	log.Info().Str("repo", opts.Repo).Str("pr", prURL).Msg("migration pull request created")
+	log.Info().Str("repo", opts.Repo).Str("pr", result.PRURL).Msg("migration pull request created")
 }
 
 func runCLI(args []string) {

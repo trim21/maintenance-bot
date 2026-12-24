@@ -434,7 +434,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 
 		configStatus, checkErr := checkPRConfig(ctx, cp.rest, e.store, repo.FullName, owner, name, prNumber, state.HeadSHA, e.configPath)
 		if checkErr != nil {
-			log.Warn().Err(checkErr).Str("repo", repo.FullName).Int("pr", prNumber).Msg("check PR config failed")
+			return checkErr
 		}
 		if configStatus == configCheckInvalid {
 			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, "Configuration check failed.", true); err != nil {

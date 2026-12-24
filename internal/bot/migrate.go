@@ -2,12 +2,12 @@ package bot
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"strings"
 
 	"github.com/google/go-github/v93/github"
+	"github.com/trim21/errgo"
 
 	"github.com/trim21/maintenance-bot/internal/migrate"
 )
@@ -18,6 +18,21 @@ type MigrateOptions struct {
 	Repo   string
 	Branch string
 	DryRun bool
+}
+
+type MigrateResult struct {
+	Content []byte
+	PRURL   string
+}
+
+type MigrateError struct {
+	msg string
+}
+
+func (e *MigrateError) Error() string { return e.msg }
+
+func migrateErrorf(format string, args ...any) *MigrateError {
+	return &MigrateError{msg: fmt.Sprintf(format, args...)}
 }
 
 func ParseMigrateArgs(args []string) (MigrateOptions, error) {
@@ -52,16 +67,15 @@ func ParseMigrateArgs(args []string) (MigrateOptions, error) {
 
 // MigrateRepo converts .github/mergify.yml on the default branch to
 // .github/maintenance-bot.yaml and, unless DryRun is set, opens a pull request
-// with the converted file. It returns the converted YAML content and the pull
-// request URL when one is created.
-func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]byte, string, error) {
+// with the converted file.
+func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) (*MigrateResult, *MigrateError, error) {
 	rest := clients.REST
 	ghRepo, _, err := rest.Repositories.Get(ctx, opts.Owner, opts.Name)
 	if err != nil {
-		return nil, "", fmt.Errorf("get repository %s: %w", opts.Repo, err)
+		return nil, nil, errgo.Wrap(err, fmt.Sprintf("get repository %s", opts.Repo))
 	}
 	if ghRepo.GetArchived() || ghRepo.GetDisabled() || (ghRepo.HasPullRequests != nil && !ghRepo.GetHasPullRequests()) {
-		return nil, "", fmt.Errorf("repository %s does not allow pull requests", opts.Repo)
+		return nil, migrateErrorf("repository %s does not allow pull requests", opts.Repo), nil
 	}
 	defaultBranch := ghRepo.GetDefaultBranch()
 	if defaultBranch == "" {
@@ -69,45 +83,48 @@ func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]
 	}
 
 	if file, _, _, err := rest.Repositories.GetContents(ctx, opts.Owner, opts.Name, ".github/maintenance-bot.yaml", &github.RepositoryContentGetOptions{Ref: defaultBranch}); err == nil && file != nil {
-		return nil, "", fmt.Errorf(".github/maintenance-bot.yaml already exists on %s", defaultBranch)
+		return nil, migrateErrorf(".github/maintenance-bot.yaml already exists on %s", defaultBranch), nil
 	} else if err != nil && !isNotFound(err) {
-		return nil, "", fmt.Errorf("check existing .github/maintenance-bot.yaml: %w", err)
+		return nil, nil, errgo.Wrap(err, "check existing .github/maintenance-bot.yaml")
 	}
 
-	legacyContent, err := fetchConfigContent(ctx, rest, opts.Owner, opts.Name, defaultBranch, ".github/mergify.yml")
-	if errors.Is(err, ErrConfigNotFound) {
-		return nil, "", fmt.Errorf(".github/mergify.yml not found on %s", defaultBranch)
-	}
+	legacyContent, configErr, err := fetchConfigContent(ctx, rest, opts.Owner, opts.Name, defaultBranch, ".github/mergify.yml")
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
+	}
+	if configErr != nil {
+		if configErr.kind == ConfigErrorNotFound {
+			return nil, migrateErrorf(".github/mergify.yml not found on %s", defaultBranch), nil
+		}
+		return nil, migrateErrorf("%s", configErr.Error()), nil
 	}
 	converted, err := migrate.Convert([]byte(legacyContent))
 	if err != nil {
-		return nil, "", fmt.Errorf("convert .github/mergify.yml: %w", err)
+		return nil, migrateErrorf("convert .github/mergify.yml: %v", err), nil
 	}
 	if opts.DryRun {
-		return converted, "", nil
+		return &MigrateResult{Content: converted}, nil, nil
 	}
 
 	branchInfo, _, err := rest.Repositories.GetBranch(ctx, opts.Owner, opts.Name, defaultBranch, 0)
 	if err != nil {
-		return nil, "", fmt.Errorf("get default branch %s: %w", defaultBranch, err)
+		return nil, nil, errgo.Wrap(err, fmt.Sprintf("get default branch %s", defaultBranch))
 	}
 	baseSHA := branchInfo.GetCommit().GetSHA()
 	if baseSHA == "" {
-		return nil, "", fmt.Errorf("default branch %s has no commit SHA", defaultBranch)
+		return nil, nil, errgo.Trace(fmt.Errorf("default branch %s has no commit SHA", defaultBranch))
 	}
 
 	if _, _, err := rest.Git.GetRef(ctx, opts.Owner, opts.Name, "heads/"+opts.Branch); err == nil {
-		return nil, "", fmt.Errorf("branch %q already exists", opts.Branch)
+		return nil, migrateErrorf("branch %q already exists", opts.Branch), nil
 	} else if !isNotFound(err) {
-		return nil, "", fmt.Errorf("check branch %q: %w", opts.Branch, err)
+		return nil, nil, errgo.Wrap(err, fmt.Sprintf("check branch %q", opts.Branch))
 	}
 	if _, _, err := rest.Git.CreateRef(ctx, opts.Owner, opts.Name, github.CreateRef{
 		Ref: "refs/heads/" + opts.Branch,
 		SHA: baseSHA,
 	}); err != nil {
-		return nil, "", fmt.Errorf("create branch %q: %w", opts.Branch, err)
+		return nil, nil, errgo.Wrap(err, fmt.Sprintf("create branch %q", opts.Branch))
 	}
 
 	message := "Add .github/maintenance-bot.yaml migrated from Mergify"
@@ -117,16 +134,16 @@ func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]
 		Content: converted,
 		Branch:  &branch,
 	}); err != nil {
-		return nil, "", fmt.Errorf("create .github/maintenance-bot.yaml on %s: %w", opts.Branch, err)
+		return nil, nil, errgo.Wrap(err, fmt.Sprintf("create .github/maintenance-bot.yaml on %s", opts.Branch))
 	}
 
 	legacyFile, _, _, err := rest.Repositories.GetContents(ctx, opts.Owner, opts.Name, ".github/mergify.yml", &github.RepositoryContentGetOptions{Ref: opts.Branch})
 	if err != nil {
-		return nil, "", fmt.Errorf("get .github/mergify.yml on %s: %w", opts.Branch, err)
+		return nil, nil, errgo.Wrap(err, fmt.Sprintf("get .github/mergify.yml on %s", opts.Branch))
 	}
 	legacySHA := legacyFile.GetSHA()
 	if legacySHA == "" {
-		return nil, "", fmt.Errorf(".github/mergify.yml on %s has no SHA", opts.Branch)
+		return nil, nil, errgo.Trace(fmt.Errorf(".github/mergify.yml on %s has no SHA", opts.Branch))
 	}
 	deleteMessage := "Remove .github/mergify.yml after migration"
 	if _, _, err := rest.Repositories.DeleteFile(ctx, opts.Owner, opts.Name, ".github/mergify.yml", &github.RepositoryContentFileOptions{
@@ -134,7 +151,7 @@ func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]
 		Branch:  &branch,
 		SHA:     &legacySHA,
 	}); err != nil {
-		return nil, "", fmt.Errorf("delete .github/mergify.yml on %s: %w", opts.Branch, err)
+		return nil, nil, errgo.Wrap(err, fmt.Sprintf("delete .github/mergify.yml on %s", opts.Branch))
 	}
 
 	title := migrationPRTitle
@@ -146,7 +163,7 @@ func MigrateRepo(ctx context.Context, clients *Clients, opts MigrateOptions) ([]
 		Body:  &body,
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("create pull request: %w", err)
+		return nil, nil, errgo.Wrap(err, "create pull request")
 	}
-	return converted, pr.GetHTMLURL(), nil
+	return &MigrateResult{Content: converted, PRURL: pr.GetHTMLURL()}, nil, nil
 }

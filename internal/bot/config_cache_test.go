@@ -71,9 +71,9 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 	}
 
 	engine := NewEngine(st, nil, ".github/maintenance-bot.yaml")
-	cfg, err := engine.loadConfig(ctx, rest, &repo)
-	if err != nil {
-		t.Fatalf("loadConfig: %v", err)
+	cfg, configErr, err := engine.loadConfig(ctx, rest, &repo)
+	if err != nil || configErr != nil {
+		t.Fatalf("loadConfig: configErr=%v err=%v", configErr, err)
 	}
 	if cfg == nil || len(cfg.PullRequestRules) != 1 || cfg.PullRequestRules[0].Name != "r1" {
 		t.Fatalf("cfg = %+v", cfg)
@@ -83,8 +83,8 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 	}
 
 	// In-memory cache: no GitHub fetch.
-	if _, err := engine.loadConfig(ctx, rest, &repo); err != nil {
-		t.Fatal(err)
+	if _, configErr, err := engine.loadConfig(ctx, rest, &repo); err != nil || configErr != nil {
+		t.Fatalf("loadConfig: configErr=%v err=%v", configErr, err)
 	}
 	if fetches.Load() != 1 {
 		t.Fatalf("memory cache missed, fetches=%d", fetches.Load())
@@ -92,9 +92,9 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 
 	// New engine process with the same DB hits the persistent config cache.
 	engine2 := NewEngine(st, nil, ".github/maintenance-bot.yaml")
-	cfg, err = engine2.loadConfig(ctx, rest, &repo)
-	if err != nil || cfg == nil || cfg.PullRequestRules[0].Name != "r1" {
-		t.Fatalf("persistent cache cfg=%+v err=%v", cfg, err)
+	cfg, configErr, err = engine2.loadConfig(ctx, rest, &repo)
+	if err != nil || configErr != nil || cfg == nil || cfg.PullRequestRules[0].Name != "r1" {
+		t.Fatalf("persistent cache cfg=%+v configErr=%v err=%v", cfg, configErr, err)
 	}
 	if fetches.Load() != 1 {
 		t.Fatalf("persistent cache missed, fetches=%d", fetches.Load())
@@ -102,9 +102,9 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 
 	// New default branch SHA triggers one refetch and replaces the cache entry.
 	repo.DefaultBranchSHA = "sha-2"
-	cfg, err = engine2.loadConfig(ctx, rest, &repo)
-	if err != nil || cfg == nil || cfg.PullRequestRules[0].Name != "r2" {
-		t.Fatalf("new sha cfg=%+v err=%v", cfg, err)
+	cfg, configErr, err = engine2.loadConfig(ctx, rest, &repo)
+	if err != nil || configErr != nil || cfg == nil || cfg.PullRequestRules[0].Name != "r2" {
+		t.Fatalf("new sha cfg=%+v configErr=%v err=%v", cfg, configErr, err)
 	}
 	if fetches.Load() != 2 || refs[1] != "sha-2" {
 		t.Fatalf("new sha fetches=%d refs=%v", fetches.Load(), refs)
@@ -128,8 +128,8 @@ func TestLoadConfigCachesByDefaultBranchSHA(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine3 := NewEngine(st, nil, ".github/maintenance-bot.yaml")
-	if _, err := engine3.loadConfig(ctx, rest, &repo2); err != nil {
-		t.Fatalf("loadConfig with empty sha: %v", err)
+	if _, configErr, err := engine3.loadConfig(ctx, rest, &repo2); err != nil || configErr != nil {
+		t.Fatalf("loadConfig with empty sha: configErr=%v err=%v", configErr, err)
 	}
 	if repo2.DefaultBranchSHA != "sha-1" {
 		t.Fatalf("resolved sha = %q", repo2.DefaultBranchSHA)
