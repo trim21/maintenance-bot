@@ -2,13 +2,13 @@ package bot
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/rs/zerolog/log"
 
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/rules"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
@@ -43,7 +43,7 @@ func upsertCheckRun(ctx context.Context, rest *github.Client, st *store.Store, r
 				return nil
 			}
 			if resp == nil || resp.StatusCode != http.StatusNotFound {
-				return fmt.Errorf("update %s check run %s/%s@%s: %w", name, owner, repo, headSHA, updateErr)
+				return errgo.Wrap(updateErr, fmt.Sprintf("update %s check run %s/%s@%s", name, owner, repo, headSHA))
 			}
 		}
 	}
@@ -55,7 +55,7 @@ func upsertCheckRun(ctx context.Context, rest *github.Client, st *store.Store, r
 		Output:     output,
 	})
 	if err != nil {
-		return fmt.Errorf("create %s check run %s/%s@%s: %w", name, owner, repo, headSHA, err)
+		return errgo.Wrap(err, fmt.Sprintf("create %s check run %s/%s@%s", name, owner, repo, headSHA))
 	}
 	if st != nil && created.GetID() != 0 {
 		if err := st.SaveCheckRunID(ctx, repoFullName, headSHA, name, created.GetID()); err != nil {
@@ -87,18 +87,21 @@ func checkPRConfig(ctx context.Context, rest *github.Client, st *store.Store, re
 		return configCheckNotChanged, nil
 	}
 
-	content, err := fetchConfigContent(ctx, rest, owner, repo, headSHA, configPath)
-	if errors.Is(err, ErrConfigNotFound) {
-		checkErr := upsertCheckRun(ctx, rest, st, repoFullName, owner, repo, headSHA, checkRunConfiguration,
-			"Configuration file removed",
-			fmt.Sprintf("`%s` was removed in this pull request.", configPath),
-			"neutral")
-		return configCheckRemoved, checkErr
-	}
+	content, configErr, err := fetchConfigContent(ctx, rest, owner, repo, headSHA, configPath)
 	if err != nil {
+		return configCheckNotChanged, err
+	}
+	if configErr != nil {
+		if configErr.kind == ConfigErrorNotFound {
+			checkErr := upsertCheckRun(ctx, rest, st, repoFullName, owner, repo, headSHA, checkRunConfiguration,
+				"Configuration file removed",
+				fmt.Sprintf("`%s` was removed in this pull request.", configPath),
+				"neutral")
+			return configCheckRemoved, checkErr
+		}
 		checkErr := upsertCheckRun(ctx, rest, st, repoFullName, owner, repo, headSHA, checkRunConfiguration,
 			"Invalid configuration file",
-			fmt.Sprintf("Failed to read `%s`:\n\n```\n%s\n```", configPath, err.Error()),
+			fmt.Sprintf("Failed to read `%s`:\n\n```\n%s\n```", configPath, configErr.Error()),
 			"failure")
 		return configCheckInvalid, checkErr
 	}

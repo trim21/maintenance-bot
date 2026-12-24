@@ -52,11 +52,14 @@ func TestMigrateRepoRejectsPullRequestsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = MigrateRepo(context.Background(), &Clients{REST: rest}, MigrateOptions{
+	_, migrateErr, err := MigrateRepo(context.Background(), &Clients{REST: rest}, MigrateOptions{
 		Owner: "o", Name: "r", Repo: "o/r", Branch: "ci/maintenance-bot-migrate-config",
 	})
-	if err == nil || !strings.Contains(err.Error(), "does not allow pull requests") {
-		t.Fatalf("error = %v", err)
+	if err != nil {
+		t.Fatalf("unexpected error = %v", err)
+	}
+	if migrateErr == nil || !strings.Contains(migrateErr.Error(), "does not allow pull requests") {
+		t.Fatalf("migrate error = %v", migrateErr)
 	}
 }
 
@@ -103,19 +106,19 @@ func TestMigrateRepoDryRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	converted, prURL, err := MigrateRepo(context.Background(), &Clients{REST: rest}, MigrateOptions{
+	result, migrateErr, err := MigrateRepo(context.Background(), &Clients{REST: rest}, MigrateOptions{
 		Owner: "o", Name: "r", Repo: "o/r", Branch: "ci/maintenance-bot-migrate-config", DryRun: true,
 	})
-	if err != nil {
-		t.Fatalf("MigrateRepo: %v", err)
+	if err != nil || migrateErr != nil {
+		t.Fatalf("MigrateRepo: migrateErr=%v err=%v", migrateErr, err)
 	}
-	if prURL != "" {
-		t.Fatalf("prURL = %q, want empty for dry run", prURL)
+	if result.PRURL != "" {
+		t.Fatalf("PRURL = %q, want empty for dry run", result.PRURL)
 	}
-	if !strings.Contains(string(converted), "commits-behind == 0") || !strings.Contains(string(converted), "approved-count >= 1") {
-		t.Fatalf("converted config:\n%s", converted)
+	if !strings.Contains(string(result.Content), "commits-behind == 0") || !strings.Contains(string(result.Content), "approved-count >= 1") {
+		t.Fatalf("converted config:\n%s", result.Content)
 	}
-	if _, err := rules.ParseConfig(converted); err != nil {
+	if _, err := rules.ParseConfig(result.Content); err != nil {
 		t.Fatalf("converted config invalid: %v", err)
 	}
 	for _, r := range requests {
@@ -198,14 +201,14 @@ func TestMigrateRepoCreatesPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, prURL, err := MigrateRepo(context.Background(), &Clients{REST: rest}, MigrateOptions{
+	result, migrateErr, err := MigrateRepo(context.Background(), &Clients{REST: rest}, MigrateOptions{
 		Owner: "o", Name: "r", Repo: "o/r", Branch: "ci/maintenance-bot-migrate-config",
 	})
-	if err != nil {
-		t.Fatalf("MigrateRepo: %v", err)
+	if err != nil || migrateErr != nil {
+		t.Fatalf("MigrateRepo: migrateErr=%v err=%v", migrateErr, err)
 	}
-	if prURL != "https://github.com/o/r/pull/1" {
-		t.Fatalf("prURL = %q", prURL)
+	if result.PRURL != "https://github.com/o/r/pull/1" {
+		t.Fatalf("PRURL = %q", result.PRURL)
 	}
 	mu.Lock()
 	defer mu.Unlock()

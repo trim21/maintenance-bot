@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog/log"
+	"github.com/trim21/errgo"
 )
 
 const (
@@ -37,7 +38,7 @@ func (d *dashboard) issueSession(login string) (string, error) {
 		Exp:   d.now().Add(dashboardSessionTTL).Unix(),
 	})
 	if err != nil {
-		return "", fmt.Errorf("marshal session: %w", err)
+		return "", errgo.Wrap(err, "marshal session")
 	}
 	encoded := base64.RawURLEncoding.EncodeToString(payload)
 	mac := hmac.New(sha256.New, d.sessionSecret)
@@ -209,19 +210,19 @@ func (d *dashboard) exchangeOAuthCode(ctx context.Context, code string) (string,
 	form.Set("redirect_uri", d.cfg.DashboardRedirectURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", fmt.Errorf("build oauth token request: %w", err)
+		return "", errgo.Wrap(err, "build oauth token request")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "maintenance-bot")
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("request oauth token: %w", err)
+		return "", errgo.Wrap(err, "request oauth token")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, oauthResponseLimit))
 	if err != nil {
-		return "", fmt.Errorf("read oauth token response: %w", err)
+		return "", errgo.Wrap(err, "read oauth token response")
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("oauth token endpoint returned %d", resp.StatusCode)
@@ -232,7 +233,7 @@ func (d *dashboard) exchangeOAuthCode(ctx context.Context, code string) (string,
 		ErrorDescription string `json:"error_description"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", fmt.Errorf("decode oauth token response: %w", err)
+		return "", errgo.Wrap(err, "decode oauth token response")
 	}
 	if payload.Error != "" {
 		return "", fmt.Errorf("oauth token error: %s (%s)", payload.Error, payload.ErrorDescription)
@@ -246,7 +247,7 @@ func (d *dashboard) exchangeOAuthCode(ctx context.Context, code string) (string,
 func (d *dashboard) fetchGitHubLogin(ctx context.Context, accessToken string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.userURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("build github user request: %w", err)
+		return "", errgo.Wrap(err, "build github user request")
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -254,12 +255,12 @@ func (d *dashboard) fetchGitHubLogin(ctx context.Context, accessToken string) (s
 	req.Header.Set("User-Agent", "maintenance-bot")
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("request github user: %w", err)
+		return "", errgo.Wrap(err, "request github user")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, oauthResponseLimit))
 	if err != nil {
-		return "", fmt.Errorf("read github user response: %w", err)
+		return "", errgo.Wrap(err, "read github user response")
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("github user endpoint returned %d", resp.StatusCode)
@@ -268,7 +269,7 @@ func (d *dashboard) fetchGitHubLogin(ctx context.Context, accessToken string) (s
 		Login string `json:"login"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", fmt.Errorf("decode github user response: %w", err)
+		return "", errgo.Wrap(err, "decode github user response")
 	}
 	if payload.Login == "" {
 		return "", errors.New("github user response has no login")

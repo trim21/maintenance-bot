@@ -2,21 +2,22 @@ package bot
 
 import (
 	"encoding/json"
-	"fmt"
 	"sort"
+
+	"github.com/trim21/errgo"
 )
 
 func mergeRescanPayloads(existing, incoming string) (string, error) {
 	var current, next Job
 	if err := json.Unmarshal([]byte(existing), &current); err != nil {
-		return "", fmt.Errorf("decode existing job payload: %w", err)
+		return "", errgo.Wrap(err, "decode existing job payload")
 	}
 	if err := json.Unmarshal([]byte(incoming), &next); err != nil {
-		return "", fmt.Errorf("decode incoming job payload: %w", err)
+		return "", errgo.Wrap(err, "decode incoming job payload")
 	}
 	merged, err := json.Marshal(mergeRescanJobs(current, next))
 	if err != nil {
-		return "", fmt.Errorf("encode merged job payload: %w", err)
+		return "", errgo.Wrap(err, "encode merged job payload")
 	}
 	return string(merged), nil
 }
