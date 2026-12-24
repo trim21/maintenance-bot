@@ -609,7 +609,72 @@ func parseCallExpr(name string, open int, s string, depth int, raw string) (*exp
 	if err != nil {
 		return nil, err
 	}
-	return &exprNode{op: name, args: args, raw: raw, depth: depth}, nil
+	e := &exprNode{op: name, args: args, raw: raw, depth: depth}
+	switch name {
+	case "and", "or":
+		args, err = normalizeLogicalArgs(e)
+		if err != nil {
+			return nil, err
+		}
+		e.args = args
+	case "not":
+		args, err = normalizeNotArgs(e)
+		if err != nil {
+			return nil, err
+		}
+		e.args = args
+	}
+	return e, nil
+}
+
+func normalizeLogicalArgs(e *exprNode) ([]exprArg, error) {
+	if len(e.args) == 0 {
+		return nil, fmt.Errorf("condition %q: %s() requires conditions", e.raw, "and/or")
+	}
+	if e.args[0].kind == argList {
+		if len(e.args) != 1 {
+			return nil, fmt.Errorf("condition %q: unexpected trailing input after list", e.raw)
+		}
+		items, err := normalizeConditionArgs(e.args[0].items, e.depth, e.raw)
+		if err != nil {
+			return nil, err
+		}
+		return []exprArg{{kind: argList, items: items}}, nil
+	}
+	items, err := normalizeConditionArgs(e.args, e.depth, e.raw)
+	if err != nil {
+		return nil, err
+	}
+	return []exprArg{{kind: argList, items: items}}, nil
+}
+
+func normalizeNotArgs(e *exprNode) ([]exprArg, error) {
+	if len(e.args) != 1 {
+		return nil, fmt.Errorf("condition %q: not() requires a condition", e.raw)
+	}
+	return normalizeConditionArgs(e.args, e.depth, e.raw)
+}
+
+func normalizeConditionArgs(args []exprArg, depth int, raw string) ([]exprArg, error) {
+	items := make([]exprArg, 0, len(args))
+	for _, arg := range args {
+		switch arg.kind {
+		case argExpr:
+			items = append(items, arg)
+		case argToken, argQuoted:
+			if arg.text == "" {
+				return nil, fmt.Errorf("condition %q: empty condition argument", raw)
+			}
+			expr, err := parseConditionString(arg.text, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, exprArg{kind: argExpr, expr: expr})
+		default:
+			return nil, fmt.Errorf("condition %q: invalid condition argument", raw)
+		}
+	}
+	return items, nil
 }
 
 func parseCallArgs(body string, depth int, raw string) ([]exprArg, error) {
@@ -722,14 +787,10 @@ func compileExpr(e *exprNode) (Condition, error) {
 		}
 		return &OrCondition{Children: children}, nil
 	case "not":
-		if len(e.args) != 1 {
+		if len(e.args) != 1 || e.args[0].kind != argExpr {
 			return nil, fmt.Errorf("condition %q: not() requires a condition", e.raw)
 		}
-		childExpr, err := conditionArgExpr(e.args[0], e.depth, e.raw)
-		if err != nil {
-			return nil, err
-		}
-		child, err := compileExpr(childExpr)
+		child, err := compileExpr(e.args[0].expr)
 		if err != nil {
 			return nil, err
 		}
@@ -756,50 +817,22 @@ func compileBoolExpr(e *exprNode) (Condition, error) {
 }
 
 func compileLogicalExpr(e *exprNode) ([]Condition, error) {
-	if len(e.args) == 0 {
-		return nil, fmt.Errorf("condition %q: %s() requires conditions", e.raw, "and/or")
+	if len(e.args) != 1 || e.args[0].kind != argList {
+		return nil, fmt.Errorf("condition %q: %s() requires a condition list", e.raw, "and/or")
 	}
-	var rawArgs []exprArg
-	if e.args[0].kind == argList {
-		if len(e.args) != 1 {
-			return nil, fmt.Errorf("condition %q: unexpected trailing input after list", e.raw)
+	items := e.args[0].items
+	children := make([]Condition, 0, len(items))
+	for _, item := range items {
+		if item.kind != argExpr {
+			return nil, fmt.Errorf("condition %q: invalid condition argument", e.raw)
 		}
-		rawArgs = e.args[0].items
-	} else {
-		for _, arg := range e.args {
-			if arg.kind == argList {
-				return nil, fmt.Errorf("condition %q: unexpected trailing input after list", e.raw)
-			}
-		}
-		rawArgs = e.args
-	}
-	children := make([]Condition, 0, len(rawArgs))
-	for _, arg := range rawArgs {
-		childExpr, err := conditionArgExpr(arg, e.depth, e.raw)
-		if err != nil {
-			return nil, err
-		}
-		child, err := compileExpr(childExpr)
+		child, err := compileExpr(item.expr)
 		if err != nil {
 			return nil, err
 		}
 		children = append(children, child)
 	}
 	return children, nil
-}
-
-func conditionArgExpr(arg exprArg, depth int, raw string) (*exprNode, error) {
-	switch arg.kind {
-	case argExpr:
-		return arg.expr, nil
-	case argToken, argQuoted:
-		if arg.text == "" {
-			return nil, fmt.Errorf("condition %q: empty condition argument", raw)
-		}
-		return parseConditionString(arg.text, depth+1)
-	default:
-		return nil, fmt.Errorf("condition %q: invalid condition argument", raw)
-	}
 }
 
 func isScalarArg(arg exprArg) bool {
