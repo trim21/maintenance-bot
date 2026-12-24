@@ -2,10 +2,10 @@ package store
 
 import (
 	"context"
-	"fmt"
 
 	entsql "entgo.io/ent/dialect/sql"
 
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/store/ent/job"
 	"github.com/trim21/maintenance-bot/internal/store/ent/queueblock"
 	"github.com/trim21/maintenance-bot/internal/store/ent/queueentry"
@@ -32,7 +32,7 @@ func (s *Store) ListReposByOwner(ctx context.Context, owner string) ([]Repo, err
 		Order(repo.ByID()).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list repos by owner: %w", err)
+		return nil, errgo.Wrap(err, "list repos by owner")
 	}
 	return reposFromEnt(entities), nil
 }
@@ -40,7 +40,7 @@ func (s *Store) ListReposByOwner(ctx context.Context, owner string) ([]Repo, err
 func (s *Store) ListQueueEntriesByOwner(ctx context.Context, owner string) ([]QueueEntry, error) {
 	names, err := s.repoIDsByOwner(ctx, owner)
 	if err != nil {
-		return nil, fmt.Errorf("list queue entries by owner: %w", err)
+		return nil, errgo.Wrap(err, "list queue entries by owner")
 	}
 	if len(names) == 0 {
 		return nil, nil
@@ -55,7 +55,7 @@ func (s *Store) ListQueueEntriesByOwner(ctx context.Context, owner string) ([]Qu
 		).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list queue entries by owner: %w", err)
+		return nil, errgo.Wrap(err, "list queue entries by owner")
 	}
 	entries := make([]QueueEntry, 0, len(entities))
 	for _, e := range entities {
@@ -67,7 +67,7 @@ func (s *Store) ListQueueEntriesByOwner(ctx context.Context, owner string) ([]Qu
 func (s *Store) ListQueueBlocksByOwner(ctx context.Context, owner string) ([]QueueBlock, error) {
 	names, err := s.repoIDsByOwner(ctx, owner)
 	if err != nil {
-		return nil, fmt.Errorf("list queue blocks by owner: %w", err)
+		return nil, errgo.Wrap(err, "list queue blocks by owner")
 	}
 	if len(names) == 0 {
 		return nil, nil
@@ -81,7 +81,7 @@ func (s *Store) ListQueueBlocksByOwner(ctx context.Context, owner string) ([]Que
 		).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list queue blocks by owner: %w", err)
+		return nil, errgo.Wrap(err, "list queue blocks by owner")
 	}
 	blocks := make([]QueueBlock, 0, len(entities))
 	for _, e := range entities {
@@ -98,7 +98,7 @@ func (s *Store) ListJobs(ctx context.Context) ([]Job, error) {
 		).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list jobs: %w", err)
+		return nil, errgo.Wrap(err, "list jobs")
 	}
 	jobs := make([]Job, 0, len(entities))
 	for _, e := range entities {

@@ -16,6 +16,7 @@ import (
 	_ "github.com/lib/pq"
 	_ "modernc.org/sqlite"
 
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/store/ent"
 	"github.com/trim21/maintenance-bot/internal/store/ent/checkrun"
 	"github.com/trim21/maintenance-bot/internal/store/ent/delivery"
@@ -99,7 +100,7 @@ func openSQLite(dsn string) (*Store, error) {
 	} else {
 		if dir := filepath.Dir(path); dir != "." && dir != "" {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return nil, fmt.Errorf("create database directory: %w", err)
+				return nil, errgo.Wrap(err, "create database directory")
 			}
 		}
 		connDSN = sqliteDSN(path, query, true)
@@ -107,13 +108,13 @@ func openSQLite(dsn string) (*Store, error) {
 
 	db, err := sql.Open("sqlite", connDSN)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite database: %w", err)
+		return nil, errgo.Wrap(err, "open sqlite database")
 	}
 	db.SetMaxOpenConns(1)
 	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.SQLite, db)))
 	if err := client.Schema.Create(context.Background()); err != nil {
 		_ = client.Close()
-		return nil, fmt.Errorf("create schema: %w", err)
+		return nil, errgo.Wrap(err, "create schema")
 	}
 	return &Store{client: client, driver: "sqlite"}, nil
 }
@@ -121,14 +122,14 @@ func openSQLite(dsn string) (*Store, error) {
 func ensureNotLegacyPostgres(ctx context.Context, db *sql.DB) error {
 	var hasTable bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'repos')`).Scan(&hasTable); err != nil {
-		return fmt.Errorf("inspect database schema: %w", err)
+		return errgo.Wrap(err, "inspect database schema")
 	}
 	if !hasTable {
 		return nil
 	}
 	var hasID bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'repos' AND column_name = 'id')`).Scan(&hasID); err != nil {
-		return fmt.Errorf("inspect database schema: %w", err)
+		return errgo.Wrap(err, "inspect database schema")
 	}
 	if !hasID {
 		return fmt.Errorf("legacy database schema detected; drop or recreate the PostgreSQL schema before upgrading")
@@ -139,7 +140,7 @@ func ensureNotLegacyPostgres(ctx context.Context, db *sql.DB) error {
 func openPostgres(dsn string) (*Store, error) {
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open postgres database: %w", err)
+		return nil, errgo.Wrap(err, "open postgres database")
 	}
 	db.SetMaxOpenConns(10)
 	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.Postgres, db)))
@@ -149,7 +150,7 @@ func openPostgres(dsn string) (*Store, error) {
 	}
 	if err := client.Schema.Create(context.Background()); err != nil {
 		_ = client.Close()
-		return nil, fmt.Errorf("create schema: %w", err)
+		return nil, errgo.Wrap(err, "create schema")
 	}
 	return &Store{client: client, driver: "postgres"}, nil
 }
@@ -249,11 +250,11 @@ func (s *Store) MarkDelivery(ctx context.Context, id string) (bool, error) {
 		`INSERT INTO deliveries (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING`,
 	), id, time.Now())
 	if err != nil {
-		return false, fmt.Errorf("insert delivery: %w", err)
+		return false, errgo.Wrap(err, "insert delivery")
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("delivery rows affected: %w", err)
+		return false, errgo.Wrap(err, "delivery rows affected")
 	}
 	return n > 0, nil
 }
@@ -261,7 +262,7 @@ func (s *Store) MarkDelivery(ctx context.Context, id string) (bool, error) {
 func (s *Store) CleanupDeliveries(ctx context.Context, olderThan time.Duration) error {
 	cutoff := time.Now().Add(-olderThan)
 	if _, err := s.client.Delivery.Delete().Where(delivery.CreatedAtLT(cutoff)).Exec(ctx); err != nil {
-		return fmt.Errorf("cleanup deliveries: %w", err)
+		return errgo.Wrap(err, "cleanup deliveries")
 	}
 	return nil
 }
@@ -300,7 +301,7 @@ func upsertRepo(ctx context.Context, c *ent.RepoClient, r Repo) error {
 		}).
 		Exec(ctx)
 	if err != nil {
-		return fmt.Errorf("upsert repo: %w", err)
+		return errgo.Wrap(err, "upsert repo")
 	}
 	return nil
 }
@@ -311,7 +312,7 @@ func (s *Store) UpdateRepoDefaultBranchSHA(ctx context.Context, fullName, sha st
 		SetDefaultBranchSha(sha).
 		SetUpdatedAt(time.Now()).
 		Save(ctx); err != nil {
-		return fmt.Errorf("update repo default branch sha: %w", err)
+		return errgo.Wrap(err, "update repo default branch sha")
 	}
 	return nil
 }
@@ -322,7 +323,7 @@ func (s *Store) GetRepo(ctx context.Context, fullName string) (*Repo, error) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get repo: %w", err)
+		return nil, errgo.Wrap(err, "get repo")
 	}
 	r := repoFromEnt(e)
 	return &r, nil
@@ -331,7 +332,7 @@ func (s *Store) GetRepo(ctx context.Context, fullName string) (*Repo, error) {
 func (s *Store) ListRepos(ctx context.Context) ([]Repo, error) {
 	entities, err := s.client.Repo.Query().All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list repos: %w", err)
+		return nil, errgo.Wrap(err, "list repos")
 	}
 	return reposFromEnt(entities), nil
 }
@@ -339,7 +340,7 @@ func (s *Store) ListRepos(ctx context.Context) ([]Repo, error) {
 func (s *Store) ListIdleRepos(ctx context.Context, cutoff time.Time) ([]Repo, error) {
 	entities, err := s.client.Repo.Query().Where(repo.UpdatedAtLTE(cutoff)).All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list idle repos: %w", err)
+		return nil, errgo.Wrap(err, "list idle repos")
 	}
 	return reposFromEnt(entities), nil
 }
@@ -357,7 +358,7 @@ func (s *Store) UpdateRepoMigration(ctx context.Context, r Repo) error {
 		SetMigrationLastCheckedAt(r.MigrationLastCheckedAt).
 		SetMigrationError(r.MigrationError).
 		Save(ctx); err != nil {
-		return fmt.Errorf("update repo migration: %w", err)
+		return errgo.Wrap(err, "update repo migration")
 	}
 	return nil
 }
@@ -368,7 +369,7 @@ func (s *Store) ListReposForMigrationCreate(ctx context.Context) ([]Repo, error)
 		Order(repo.ByID()).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list repos for migration create: %w", err)
+		return nil, errgo.Wrap(err, "list repos for migration create")
 	}
 	return reposFromEnt(entities), nil
 }
@@ -383,7 +384,7 @@ func (s *Store) ListReposDueForMigrationCheck(ctx context.Context, now time.Time
 		Limit(limit).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list repos due for migration check: %w", err)
+		return nil, errgo.Wrap(err, "list repos due for migration check")
 	}
 	return reposFromEnt(entities), nil
 }
@@ -396,7 +397,7 @@ func (s *Store) LatestMigrationCreatedAt(ctx context.Context) (time.Time, error)
 		return time.Time{}, nil
 	}
 	if err != nil {
-		return time.Time{}, fmt.Errorf("latest migration created at: %w", err)
+		return time.Time{}, errgo.Wrap(err, "latest migration created at")
 	}
 	return e.MigrationCreatedAt, nil
 }
@@ -406,7 +407,7 @@ func (s *Store) TouchRepo(ctx context.Context, fullName string) error {
 		Where(repo.IDEQ(fullName)).
 		SetUpdatedAt(time.Now()).
 		Save(ctx); err != nil {
-		return fmt.Errorf("touch repo: %w", err)
+		return errgo.Wrap(err, "touch repo")
 	}
 	return nil
 }
@@ -419,7 +420,7 @@ func (s *Store) GetQueueBlock(ctx context.Context, repoName string, pr int) (*Qu
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("get queue block: %w", err)
+		return nil, false, errgo.Wrap(err, "get queue block")
 	}
 	block := queueBlockFromEnt(e)
 	return &block, true, nil
@@ -441,7 +442,7 @@ func (s *Store) SetQueueBlock(ctx context.Context, repoName string, pr int, head
 		}).
 		Exec(ctx)
 	if err != nil {
-		return fmt.Errorf("set queue block: %w", err)
+		return errgo.Wrap(err, "set queue block")
 	}
 	return nil
 }
@@ -450,7 +451,7 @@ func (s *Store) ClearQueueBlock(ctx context.Context, repoName string, pr int) er
 	if _, err := s.client.QueueBlock.Delete().
 		Where(queueblock.RepoEQ(repoName), queueblock.PrNumberEQ(pr)).
 		Exec(ctx); err != nil {
-		return fmt.Errorf("clear queue block: %w", err)
+		return errgo.Wrap(err, "clear queue block")
 	}
 	return nil
 }
@@ -462,26 +463,26 @@ func (s *Store) AcquireRepoLock(ctx context.Context, repoName, owner string, ttl
 	now := time.Now()
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
-		return false, fmt.Errorf("begin acquire repo lock tx: %w", err)
+		return false, errgo.Wrap(err, "begin acquire repo lock tx")
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.RepoLock.Delete().
 		Where(repolock.IDEQ(repoName), repolock.ExpiresAtLTE(now)).
 		Exec(ctx); err != nil {
-		return false, fmt.Errorf("delete expired repo lock: %w", err)
+		return false, errgo.Wrap(err, "delete expired repo lock")
 	}
 	res, err := tx.ExecContext(ctx, s.rebind(
 		`INSERT INTO repo_locks (id, owner, expires_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING`,
 	), repoName, owner, now.Add(ttl))
 	if err != nil {
-		return false, fmt.Errorf("acquire repo lock: %w", err)
+		return false, errgo.Wrap(err, "acquire repo lock")
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit acquire repo lock: %w", err)
+		return false, errgo.Wrap(err, "commit acquire repo lock")
 	}
 	return n > 0, nil
 }
@@ -490,7 +491,7 @@ func (s *Store) ReleaseRepoLock(ctx context.Context, repoName, owner string) err
 	if _, err := s.client.RepoLock.Delete().
 		Where(repolock.IDEQ(repoName), repolock.OwnerEQ(owner)).
 		Exec(ctx); err != nil {
-		return fmt.Errorf("release repo lock: %w", err)
+		return errgo.Wrap(err, "release repo lock")
 	}
 	return nil
 }
@@ -508,7 +509,7 @@ func (s *Store) Enqueue(ctx context.Context, repoName, queue string, pr int, at 
 		 ON CONFLICT (repo, queue_name, pr_number) DO NOTHING`,
 	), repoName, queue, pr, head, at)
 	if err != nil {
-		return false, fmt.Errorf("enqueue: %w", err)
+		return false, errgo.Wrap(err, "enqueue")
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -523,7 +524,7 @@ func (s *Store) SetQueueEntryRollback(ctx context.Context, repoName, queue strin
 		SetRollbackSha(rollbackSHA).
 		SetMergeHeadSha(mergeHeadSHA).
 		Save(ctx); err != nil {
-		return fmt.Errorf("update queue entry rollback: %w", err)
+		return errgo.Wrap(err, "update queue entry rollback")
 	}
 	return nil
 }
@@ -532,7 +533,7 @@ func (s *Store) Dequeue(ctx context.Context, repoName, queue string, pr int) err
 	if _, err := s.client.QueueEntry.Delete().
 		Where(queueentry.RepoEQ(repoName), queueentry.QueueNameEQ(queue), queueentry.PrNumberEQ(pr)).
 		Exec(ctx); err != nil {
-		return fmt.Errorf("dequeue: %w", err)
+		return errgo.Wrap(err, "dequeue")
 	}
 	return nil
 }
@@ -541,7 +542,7 @@ func (s *Store) RemovePR(ctx context.Context, repoName string, pr int) error {
 	if _, err := s.client.QueueEntry.Delete().
 		Where(queueentry.RepoEQ(repoName), queueentry.PrNumberEQ(pr)).
 		Exec(ctx); err != nil {
-		return fmt.Errorf("remove PR from queues: %w", err)
+		return errgo.Wrap(err, "remove PR from queues")
 	}
 	return nil
 }
@@ -552,7 +553,7 @@ func (s *Store) ListPRQueueEntries(ctx context.Context, repoName string, pr int)
 		Order(queueentry.ByQueueName()).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list PR queue entries: %w", err)
+		return nil, errgo.Wrap(err, "list PR queue entries")
 	}
 	entries := make([]QueueEntry, 0, len(entities))
 	for _, e := range entities {
@@ -564,7 +565,7 @@ func (s *Store) ListPRQueueEntries(ctx context.Context, repoName string, pr int)
 func (s *Store) DeleteRepos(ctx context.Context, fullNames []string) error {
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
-		return fmt.Errorf("begin delete repos tx: %w", err)
+		return errgo.Wrap(err, "begin delete repos tx")
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, fullName := range fullNames {
@@ -572,26 +573,26 @@ func (s *Store) DeleteRepos(ctx context.Context, fullNames []string) error {
 			continue
 		}
 		if _, err := tx.QueueEntry.Delete().Where(queueentry.RepoEQ(fullName)).Exec(ctx); err != nil {
-			return fmt.Errorf("delete queue_entries rows for %s: %w", fullName, err)
+			return errgo.Wrap(err, fmt.Sprintf("delete queue_entries rows for %s", fullName))
 		}
 		if _, err := tx.QueueBlock.Delete().Where(queueblock.RepoEQ(fullName)).Exec(ctx); err != nil {
-			return fmt.Errorf("delete queue_blocks rows for %s: %w", fullName, err)
+			return errgo.Wrap(err, fmt.Sprintf("delete queue_blocks rows for %s", fullName))
 		}
 		if _, err := tx.RepoConfig.Delete().Where(repoconfig.RepoEQ(fullName)).Exec(ctx); err != nil {
-			return fmt.Errorf("delete repo_configs rows for %s: %w", fullName, err)
+			return errgo.Wrap(err, fmt.Sprintf("delete repo_configs rows for %s", fullName))
 		}
 		if _, err := tx.CheckRun.Delete().Where(checkrun.RepoEQ(fullName)).Exec(ctx); err != nil {
-			return fmt.Errorf("delete check_runs rows for %s: %w", fullName, err)
+			return errgo.Wrap(err, fmt.Sprintf("delete check_runs rows for %s", fullName))
 		}
 		if _, err := tx.RepoLock.Delete().Where(repolock.IDEQ(fullName)).Exec(ctx); err != nil {
-			return fmt.Errorf("delete repo_locks rows for %s: %w", fullName, err)
+			return errgo.Wrap(err, fmt.Sprintf("delete repo_locks rows for %s", fullName))
 		}
 		if _, err := tx.Repo.Delete().Where(repo.IDEQ(fullName)).Exec(ctx); err != nil {
-			return fmt.Errorf("delete repo %s: %w", fullName, err)
+			return errgo.Wrap(err, fmt.Sprintf("delete repo %s", fullName))
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit delete repos: %w", err)
+		return errgo.Wrap(err, "commit delete repos")
 	}
 	return nil
 }
@@ -599,7 +600,7 @@ func (s *Store) DeleteRepos(ctx context.Context, fullNames []string) error {
 func (s *Store) DeleteReposByInstallation(ctx context.Context, installationID int64) error {
 	entities, err := s.client.Repo.Query().Where(repo.InstallationIDEQ(installationID)).All(ctx)
 	if err != nil {
-		return fmt.Errorf("list repos for installation %d: %w", installationID, err)
+		return errgo.Wrap(err, fmt.Sprintf("list repos for installation %d", installationID))
 	}
 	names := make([]string, 0, len(entities))
 	for _, e := range entities {
@@ -616,7 +617,7 @@ func (s *Store) GetCheckRunID(ctx context.Context, repoName, headSHA, name strin
 		return 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("get check run id: %w", err)
+		return 0, false, errgo.Wrap(err, "get check run id")
 	}
 	return e.CheckRunID, true, nil
 }
@@ -624,7 +625,7 @@ func (s *Store) GetCheckRunID(ctx context.Context, repoName, headSHA, name strin
 func (s *Store) CleanupCheckRuns(ctx context.Context, olderThan time.Duration) error {
 	cutoff := time.Now().Add(-olderThan)
 	if _, err := s.client.CheckRun.Delete().Where(checkrun.UpdatedAtLT(cutoff)).Exec(ctx); err != nil {
-		return fmt.Errorf("cleanup check runs: %w", err)
+		return errgo.Wrap(err, "cleanup check runs")
 	}
 	return nil
 }
@@ -644,7 +645,7 @@ func (s *Store) SaveCheckRunID(ctx context.Context, repoName, headSHA, name stri
 		}).
 		Exec(ctx)
 	if err != nil {
-		return fmt.Errorf("save check run id: %w", err)
+		return errgo.Wrap(err, "save check run id")
 	}
 	return nil
 }
@@ -655,7 +656,7 @@ func (s *Store) ListQueueEntries(ctx context.Context, repoName, queue string) ([
 		Order(queueentry.ByEnqueuedAt(), queueentry.ByPrNumber()).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list queue entries: %w", err)
+		return nil, errgo.Wrap(err, "list queue entries")
 	}
 	entries := make([]QueueEntry, 0, len(entities))
 	for _, e := range entities {
@@ -670,7 +671,7 @@ func (s *Store) ListQueueHeads(ctx context.Context, repoName string) ([]QueueEnt
 		Order(queueentry.ByQueueName(), queueentry.ByEnqueuedAt(), queueentry.ByPrNumber()).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list queue heads: %w", err)
+		return nil, errgo.Wrap(err, "list queue heads")
 	}
 	heads := make([]QueueEntry, 0)
 	seen := make(map[string]struct{})
@@ -690,7 +691,7 @@ func (s *Store) ListQueueNames(ctx context.Context, repoName string) ([]string, 
 		Order(queueentry.ByQueueName()).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list queue names: %w", err)
+		return nil, errgo.Wrap(err, "list queue names")
 	}
 	names := make([]string, 0)
 	seen := make(map[string]struct{})
@@ -712,7 +713,7 @@ func (s *Store) GetConfigCache(ctx context.Context, repoName, sha, path string) 
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("get config cache: %w", err)
+		return "", false, errgo.Wrap(err, "get config cache")
 	}
 	return e.Content, true, nil
 }
@@ -721,7 +722,7 @@ func (s *Store) PutConfigCache(ctx context.Context, repoName, sha, path, content
 	now := time.Now()
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
-		return fmt.Errorf("begin config cache tx: %w", err)
+		return errgo.Wrap(err, "begin config cache tx")
 	}
 	defer func() { _ = tx.Rollback() }()
 	err = tx.RepoConfig.Create().
@@ -737,15 +738,15 @@ func (s *Store) PutConfigCache(ctx context.Context, repoName, sha, path, content
 		}).
 		Exec(ctx)
 	if err != nil {
-		return fmt.Errorf("put config cache: %w", err)
+		return errgo.Wrap(err, "put config cache")
 	}
 	if _, err := tx.RepoConfig.Delete().
 		Where(repoconfig.RepoEQ(repoName), repoconfig.PathEQ(path), repoconfig.CommitShaNEQ(sha)).
 		Exec(ctx); err != nil {
-		return fmt.Errorf("prune config cache: %w", err)
+		return errgo.Wrap(err, "prune config cache")
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit config cache: %w", err)
+		return errgo.Wrap(err, "commit config cache")
 	}
 	return nil
 }

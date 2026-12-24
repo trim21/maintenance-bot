@@ -8,6 +8,7 @@ import (
 	"github.com/shurcooL/githubv4"
 	"golang.org/x/oauth2"
 
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
 
@@ -23,7 +24,7 @@ func NewTokenClients(token string) (*Clients, error) {
 	httpClient := oauth2.NewClient(context.Background(), oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token}))
 	rest, err := github.NewClient(github.WithHTTPClient(httpClient))
 	if err != nil {
-		return nil, fmt.Errorf("create github client: %w", err)
+		return nil, errgo.Wrap(err, "create github client")
 	}
 	return &Clients{
 		REST:    rest,

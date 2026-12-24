@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 	"github.com/rs/zerolog/log"
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/rules"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
@@ -153,7 +154,7 @@ func (e *Engine) rollbackQueueEntries(ctx context.Context, rest *github.Client, 
 			SHA:   entry.RollbackSHA,
 			Force: &force,
 		}); err != nil {
-			return "", false, fmt.Errorf("revert merge commit %s/%s#%d on branch %s to %s: %w", repo.Owner, repo.Name, entry.PRNumber, headBranch, entry.RollbackSHA, err)
+			return "", false, errgo.Wrap(err, fmt.Sprintf("revert merge commit %s/%s#%d on branch %s to %s", repo.Owner, repo.Name, entry.PRNumber, headBranch, entry.RollbackSHA))
 		}
 		log.Info().
 			Str("repo", repo.FullName).
@@ -531,7 +532,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Msg("update pull request branch failed")
 				if isTransientGitHubError(err) {
 					e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Updating branch", fmt.Sprintf("Failed to update branch, will retry: %v", err), "neutral")
-					return fmt.Errorf("update branch %s/%s#%d: %w", repo.Owner, repo.Name, prNumber, err)
+					return errgo.Wrap(err, fmt.Sprintf("update branch %s/%s#%d", repo.Owner, repo.Name, prNumber))
 				}
 				if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, fmt.Sprintf("Failed to update branch: %v", err), false); err != nil {
 					return err
@@ -567,7 +568,7 @@ func (e *Engine) processQueue(ctx context.Context, repo *store.Repo, cp *clientP
 			log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", prNumber).Str("queue", queueName).Msg("queue merge failed")
 			if isTransientGitHubError(err) {
 				e.updateQueueCheck(ctx, cp.rest, repo, state.HeadSHA, "Merge retry pending", fmt.Sprintf("Merge API error, will retry: %v", err), "neutral")
-				return fmt.Errorf("merge %s/%s#%d: %w", repo.Owner, repo.Name, prNumber, err)
+				return errgo.Wrap(err, fmt.Sprintf("merge %s/%s#%d", repo.Owner, repo.Name, prNumber))
 			}
 			if err := e.dequeue(ctx, repo, cp, cfg, queueName, state, pr, entry, prNumber, fmt.Sprintf("Merge failed: %v", err), true); err != nil {
 				return err

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect/sql"
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/store/ent"
 	"github.com/trim21/maintenance-bot/internal/store/ent/job"
 	"github.com/trim21/maintenance-bot/internal/store/ent/predicate"
@@ -64,7 +65,7 @@ func insertJobTx(ctx context.Context, tx *ent.Tx, kind, payload, dedupKey string
 			Where(job.DedupKeyEQ(dedupKey), job.StatusIn("pending", "running")).
 			Count(ctx)
 		if err != nil {
-			return "", false, fmt.Errorf("check pending job %q: %w", dedupKey, err)
+			return "", false, errgo.Wrap(err, fmt.Sprintf("check pending job %q", dedupKey))
 		}
 		if count > 0 {
 			return "", false, nil
@@ -86,7 +87,7 @@ func insertJobTx(ctx context.Context, tx *ent.Tx, kind, payload, dedupKey string
 		SetUpdatedAt(now).
 		Save(ctx)
 	if err != nil {
-		return "", false, fmt.Errorf("insert job: %w", err)
+		return "", false, errgo.Wrap(err, "insert job")
 	}
 	return id, true, nil
 }
@@ -103,14 +104,14 @@ func (s *Store) upsertCoalescedJobTx(ctx context.Context, tx *ent.Tx, kind, payl
 		return insertJobTx(ctx, tx, kind, payload, dedupKey, availableAt)
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("find coalesced job %q: %w", dedupKey, err)
+		return "", false, errgo.Wrap(err, fmt.Sprintf("find coalesced job %q", dedupKey))
 	}
 	now := time.Now()
 	switch entity.Status {
 	case "pending":
 		merged, err := merge(entity.Payload, payload)
 		if err != nil {
-			return "", false, fmt.Errorf("merge pending job payload %q: %w", dedupKey, err)
+			return "", false, errgo.Wrap(err, fmt.Sprintf("merge pending job payload %q", dedupKey))
 		}
 		n, err := tx.Job.Update().
 			Where(job.IDEQ(entity.ID), job.StatusEQ("pending")).
@@ -118,7 +119,7 @@ func (s *Store) upsertCoalescedJobTx(ctx context.Context, tx *ent.Tx, kind, payl
 			SetUpdatedAt(now).
 			Save(ctx)
 		if err != nil {
-			return "", false, fmt.Errorf("coalesce pending job %q: %w", dedupKey, err)
+			return "", false, errgo.Wrap(err, fmt.Sprintf("coalesce pending job %q", dedupKey))
 		}
 		if n == 0 {
 			return "", false, fmt.Errorf("coalesce pending job %q: state changed", dedupKey)
@@ -130,7 +131,7 @@ func (s *Store) upsertCoalescedJobTx(ctx context.Context, tx *ent.Tx, kind, payl
 		} else {
 			merged, err := merge(next, payload)
 			if err != nil {
-				return "", false, fmt.Errorf("merge running job pending payload %q: %w", dedupKey, err)
+				return "", false, errgo.Wrap(err, fmt.Sprintf("merge running job pending payload %q", dedupKey))
 			}
 			next = merged
 		}
@@ -140,7 +141,7 @@ func (s *Store) upsertCoalescedJobTx(ctx context.Context, tx *ent.Tx, kind, payl
 			SetUpdatedAt(now).
 			Save(ctx)
 		if err != nil {
-			return "", false, fmt.Errorf("coalesce running job %q: %w", dedupKey, err)
+			return "", false, errgo.Wrap(err, fmt.Sprintf("coalesce running job %q", dedupKey))
 		}
 		if n == 0 {
 			return "", false, fmt.Errorf("coalesce running job %q: state changed", dedupKey)
@@ -165,7 +166,7 @@ type JobInput struct {
 func (s *Store) AcceptWebhook(ctx context.Context, deliveryID string, repo *Repo, jobs []JobInput) (bool, error) {
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
-		return false, fmt.Errorf("begin webhook transaction: %w", err)
+		return false, errgo.Wrap(err, "begin webhook transaction")
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -174,11 +175,11 @@ func (s *Store) AcceptWebhook(ctx context.Context, deliveryID string, repo *Repo
 			`INSERT INTO deliveries (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING`,
 		), deliveryID, time.Now())
 		if err != nil {
-			return false, fmt.Errorf("insert delivery: %w", err)
+			return false, errgo.Wrap(err, "insert delivery")
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
-			return false, fmt.Errorf("delivery rows affected: %w", err)
+			return false, errgo.Wrap(err, "delivery rows affected")
 		}
 		if n == 0 {
 			return false, nil
@@ -198,7 +199,7 @@ func (s *Store) AcceptWebhook(ctx context.Context, deliveryID string, repo *Repo
 	}
 	if needsCoalesce && repo != nil && s.driver == "postgres" {
 		if _, err := tx.Repo.Query().Where(repoent.IDEQ(repo.FullName)).ForUpdate().Only(ctx); err != nil {
-			return false, fmt.Errorf("lock repo %q for coalescing: %w", repo.FullName, err)
+			return false, errgo.Wrap(err, fmt.Sprintf("lock repo %q for coalescing", repo.FullName))
 		}
 	}
 	for _, j := range jobs {
@@ -213,7 +214,7 @@ func (s *Store) AcceptWebhook(ctx context.Context, deliveryID string, repo *Repo
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit webhook transaction: %w", err)
+		return false, errgo.Wrap(err, "commit webhook transaction")
 	}
 	return true, nil
 }
@@ -224,7 +225,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (*Job, error) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get job: %w", err)
+		return nil, errgo.Wrap(err, "get job")
 	}
 	j := jobFromEnt(e)
 	return &j, nil
@@ -233,7 +234,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (*Job, error) {
 func (s *Store) EnqueueJob(ctx context.Context, kind, payload, dedupKey string, availableAt time.Time) (string, bool, error) {
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
-		return "", false, fmt.Errorf("begin enqueue job transaction: %w", err)
+		return "", false, errgo.Wrap(err, "begin enqueue job transaction")
 	}
 	defer func() { _ = tx.Rollback() }()
 	id, inserted, err := insertJobTx(ctx, tx, kind, payload, dedupKey, availableAt)
@@ -244,7 +245,7 @@ func (s *Store) EnqueueJob(ctx context.Context, kind, payload, dedupKey string, 
 		return "", false, nil
 	}
 	if err := tx.Commit(); err != nil {
-		return "", false, fmt.Errorf("commit enqueue job: %w", err)
+		return "", false, errgo.Wrap(err, "commit enqueue job")
 	}
 	return id, true, nil
 }
@@ -255,7 +256,7 @@ func (s *Store) SetJobAvailableAt(ctx context.Context, id string, at time.Time) 
 		SetAvailableAt(at).
 		SetUpdatedAt(time.Now()).
 		Save(ctx); err != nil {
-		return fmt.Errorf("set job available_at: %w", err)
+		return errgo.Wrap(err, "set job available_at")
 	}
 	return nil
 }
@@ -274,7 +275,7 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, lease time.Durati
 	now := time.Now()
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("begin claim job transaction: %w", err)
+		return nil, errgo.Wrap(err, "begin claim job transaction")
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -290,7 +291,7 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, lease time.Durati
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("select claimable job: %w", err)
+		return nil, errgo.Wrap(err, "select claimable job")
 	}
 	lockUntil := now.Add(lease)
 	n, err := tx.Job.Update().
@@ -302,13 +303,13 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, lease time.Durati
 		SetUpdatedAt(now).
 		Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("claim job: %w", err)
+		return nil, errgo.Wrap(err, "claim job")
 	}
 	if n == 0 {
 		return nil, nil
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit claim job: %w", err)
+		return nil, errgo.Wrap(err, "commit claim job")
 	}
 	j := jobFromEnt(entity)
 	j.Status = "running"
@@ -330,7 +331,7 @@ func (s *Store) RenewJobLease(ctx context.Context, id, workerID string, lease ti
 		SetUpdatedAt(now).
 		Save(ctx)
 	if err != nil {
-		return fmt.Errorf("renew job lease: %w", err)
+		return errgo.Wrap(err, "renew job lease")
 	}
 	if n == 0 {
 		return fmt.Errorf("renew job lease %s: lease lost", id)
@@ -343,7 +344,7 @@ func (s *Store) CompleteJob(ctx context.Context, id, workerID string) error {
 		Where(job.IDEQ(id), job.LockedByEQ(workerID)).
 		Exec(ctx)
 	if err != nil {
-		return fmt.Errorf("complete job: %w", err)
+		return errgo.Wrap(err, "complete job")
 	}
 	if n == 0 {
 		return fmt.Errorf("complete job %s: lease lost", id)
@@ -354,7 +355,7 @@ func (s *Store) CompleteJob(ctx context.Context, id, workerID string) error {
 func (s *Store) CompleteJobOrRequeue(ctx context.Context, id, workerID string) (bool, error) {
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
-		return false, fmt.Errorf("begin job completion transaction: %w", err)
+		return false, errgo.Wrap(err, "begin job completion transaction")
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -368,7 +369,7 @@ func (s *Store) CompleteJobOrRequeue(ctx context.Context, id, workerID string) (
 		return false, fmt.Errorf("complete job %s: lease lost", id)
 	}
 	if err != nil {
-		return false, fmt.Errorf("get running job %s: %w", id, err)
+		return false, errgo.Wrap(err, fmt.Sprintf("get running job %s", id))
 	}
 	if entity.PendingPayload != "" {
 		now := time.Now()
@@ -385,13 +386,13 @@ func (s *Store) CompleteJobOrRequeue(ctx context.Context, id, workerID string) (
 			SetUpdatedAt(now).
 			Save(ctx)
 		if err != nil {
-			return false, fmt.Errorf("requeue job %s: %w", id, err)
+			return false, errgo.Wrap(err, fmt.Sprintf("requeue job %s", id))
 		}
 		if n == 0 {
 			return false, fmt.Errorf("requeue job %s: lease lost", id)
 		}
 		if err := tx.Commit(); err != nil {
-			return false, fmt.Errorf("commit job requeue: %w", err)
+			return false, errgo.Wrap(err, "commit job requeue")
 		}
 		return true, nil
 	}
@@ -399,13 +400,13 @@ func (s *Store) CompleteJobOrRequeue(ctx context.Context, id, workerID string) (
 		Where(job.IDEQ(id), job.LockedByEQ(workerID)).
 		Exec(ctx)
 	if err != nil {
-		return false, fmt.Errorf("complete job: %w", err)
+		return false, errgo.Wrap(err, "complete job")
 	}
 	if n == 0 {
 		return false, fmt.Errorf("complete job %s: lease lost", id)
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit job completion: %w", err)
+		return false, errgo.Wrap(err, "commit job completion")
 	}
 	return false, nil
 }
@@ -425,7 +426,7 @@ func (s *Store) RetryJob(ctx context.Context, id, workerID, lastError string, re
 		SetUpdatedAt(now).
 		Save(ctx)
 	if err != nil {
-		return fmt.Errorf("retry job: %w", err)
+		return errgo.Wrap(err, "retry job")
 	}
 	if n == 0 {
 		return fmt.Errorf("retry job %s: lease lost", id)

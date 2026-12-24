@@ -27,7 +27,7 @@ func isNotFound(err error) bool {
 func repositoryAllowsPullRequests(ctx context.Context, rest *github.Client, owner, name string) (bool, error) {
 	ghRepo, _, err := rest.Repositories.Get(ctx, owner, name)
 	if err != nil {
-		return false, fmt.Errorf("get repository %s/%s: %w", owner, name, err)
+		return false, errgo.Wrap(err, fmt.Sprintf("get repository %s/%s", owner, name))
 	}
 	if ghRepo.GetArchived() || ghRepo.GetDisabled() {
 		return false, nil
@@ -71,7 +71,7 @@ func fetchConfigContent(ctx context.Context, rest *github.Client, owner, repo, r
 func fetchPRState(ctx context.Context, rest *github.Client, v4 *githubv4.Client, cfg *rules.Config, owner, repo string, number int) (*rules.PRState, *github.PullRequest, error) {
 	pr, _, err := rest.PullRequests.Get(ctx, owner, repo, number)
 	if err != nil {
-		return nil, nil, fmt.Errorf("get pull request %s/%s#%d: %w", owner, repo, number, err)
+		return nil, nil, errgo.Wrap(err, fmt.Sprintf("get pull request %s/%s#%d", owner, repo, number))
 	}
 	if pr.Mergeable == nil {
 		select {
@@ -150,7 +150,7 @@ func fetchCommitsBehind(ctx context.Context, rest *github.Client, owner, repo st
 	if baseRef != "" {
 		branch, _, err := rest.Repositories.GetBranch(ctx, owner, repo, baseRef, 0)
 		if err != nil {
-			return 0, fmt.Errorf("get base branch %s/%s %s: %w", owner, repo, baseRef, err)
+			return 0, errgo.Wrap(err, fmt.Sprintf("get base branch %s/%s %s", owner, repo, baseRef))
 		}
 		if sha := branch.GetCommit().GetSHA(); sha != "" {
 			baseSHA = sha
@@ -161,7 +161,7 @@ func fetchCommitsBehind(ctx context.Context, rest *github.Client, owner, repo st
 	}
 	cmp, _, err := rest.Repositories.CompareCommits(ctx, owner, repo, baseSHA, headSHA, &github.ListOptions{PerPage: 1})
 	if err != nil {
-		return 0, fmt.Errorf("compare %s/%s %s...%s: %w", owner, repo, baseSHA, headSHA, err)
+		return 0, errgo.Wrap(err, fmt.Sprintf("compare %s/%s %s...%s", owner, repo, baseSHA, headSHA))
 	}
 	return cmp.GetBehindBy(), nil
 }
@@ -177,7 +177,7 @@ func fetchReviewers(ctx context.Context, rest *github.Client, owner, repo string
 	for {
 		reviews, resp, err := rest.PullRequests.ListReviews(ctx, owner, repo, number, opts)
 		if err != nil {
-			return nil, nil, fmt.Errorf("list reviews %s/%s#%d: %w", owner, repo, number, err)
+			return nil, nil, errgo.Wrap(err, fmt.Sprintf("list reviews %s/%s#%d", owner, repo, number))
 		}
 		for _, review := range reviews {
 			login := review.GetUser().GetLogin()
@@ -227,7 +227,7 @@ func reviewerHasWriteAccess(ctx context.Context, rest *github.Client, owner, rep
 		if isNotFound(err) {
 			return false, nil
 		}
-		return false, fmt.Errorf("get repository permission %s/%s %s: %w", owner, repo, login, err)
+		return false, errgo.Wrap(err, fmt.Sprintf("get repository permission %s/%s %s", owner, repo, login))
 	}
 	switch strings.ToLower(level.GetPermission()) {
 	case "admin", "maintain", "write":
@@ -244,7 +244,7 @@ func fetchChecks(ctx context.Context, rest *github.Client, owner, repo, sha stri
 	for {
 		res, resp, err := rest.Checks.ListCheckRunsForRef(ctx, owner, repo, sha, opts)
 		if err != nil {
-			return nil, fmt.Errorf("list check runs %s/%s@%s: %w", owner, repo, sha, err)
+			return nil, errgo.Wrap(err, fmt.Sprintf("list check runs %s/%s@%s", owner, repo, sha))
 		}
 		for _, run := range res.CheckRuns {
 			name := run.GetName()
@@ -264,7 +264,7 @@ func fetchChecks(ctx context.Context, rest *github.Client, owner, repo, sha stri
 	for {
 		statuses, resp, err := rest.Repositories.ListStatuses(ctx, owner, repo, sha, statusOpts)
 		if err != nil {
-			return nil, fmt.Errorf("list statuses %s/%s@%s: %w", owner, repo, sha, err)
+			return nil, errgo.Wrap(err, fmt.Sprintf("list statuses %s/%s@%s", owner, repo, sha))
 		}
 		for _, status := range statuses {
 			name := status.GetContext()
@@ -347,7 +347,7 @@ func fetchReviewThreads(ctx context.Context, v4 *githubv4.Client, owner, repo st
 			"cursor": cursor,
 		}
 		if err := v4.Query(ctx, &q, vars); err != nil {
-			return 0, "", fmt.Errorf("query review threads %s/%s#%d: %w", owner, repo, number, err)
+			return 0, "", errgo.Wrap(err, fmt.Sprintf("query review threads %s/%s#%d", owner, repo, number))
 		}
 		if q.Repository.PullRequest.ReviewDecision != "" {
 			decision = string(q.Repository.PullRequest.ReviewDecision)
@@ -378,7 +378,7 @@ func addLabels(ctx context.Context, rest *github.Client, owner, repo string, num
 		return nil
 	}
 	if _, _, err := rest.Issues.AddLabelsToIssue(ctx, owner, repo, number, missing); err != nil {
-		return fmt.Errorf("add labels %v to %s/%s#%d: %w", missing, owner, repo, number, err)
+		return errgo.Wrap(err, fmt.Sprintf("add labels %v to %s/%s#%d", missing, owner, repo, number))
 	}
 	for _, label := range missing {
 		current[label] = true
@@ -392,7 +392,7 @@ func removeLabels(ctx context.Context, rest *github.Client, owner, repo string, 
 			continue
 		}
 		if _, err := rest.Issues.RemoveLabelForIssue(ctx, owner, repo, number, label); err != nil && !isNotFound(err) {
-			return fmt.Errorf("remove label %q from %s/%s#%d: %w", label, owner, repo, number, err)
+			return errgo.Wrap(err, fmt.Sprintf("remove label %q from %s/%s#%d", label, owner, repo, number))
 		}
 		delete(current, label)
 	}
@@ -402,7 +402,7 @@ func removeLabels(ctx context.Context, rest *github.Client, owner, repo string, 
 func mergePR(ctx context.Context, rest *github.Client, owner, repo string, number int, method, sha string) error {
 	opts := &github.PullRequestOptions{MergeMethod: method, SHA: sha}
 	if _, _, err := rest.PullRequests.Merge(ctx, owner, repo, number, "", opts); err != nil {
-		return fmt.Errorf("merge %s/%s#%d: %w", owner, repo, number, err)
+		return errgo.Wrap(err, fmt.Sprintf("merge %s/%s#%d", owner, repo, number))
 	}
 	return nil
 }
@@ -418,7 +418,7 @@ func updatePRBranch(ctx context.Context, rest *github.Client, owner, repo string
 		if errors.As(err, &accepted) {
 			return nil
 		}
-		return fmt.Errorf("update branch %s/%s#%d: %w", owner, repo, number, err)
+		return errgo.Wrap(err, fmt.Sprintf("update branch %s/%s#%d", owner, repo, number))
 	}
 	return nil
 }
@@ -430,7 +430,7 @@ func listOpenPRNumbers(ctx context.Context, rest *github.Client, owner, repo str
 	for {
 		prs, resp, err := rest.PullRequests.List(ctx, owner, repo, opts)
 		if err != nil {
-			return nil, fmt.Errorf("list open PRs %s/%s: %w", owner, repo, err)
+			return nil, errgo.Wrap(err, fmt.Sprintf("list open PRs %s/%s", owner, repo))
 		}
 		for _, pr := range prs {
 			n := pr.GetNumber()
@@ -453,7 +453,7 @@ func findChangedFile(ctx context.Context, rest *github.Client, owner, repo strin
 	for {
 		files, resp, err := rest.PullRequests.ListFiles(ctx, owner, repo, number, opts)
 		if err != nil {
-			return false, fmt.Errorf("list PR files %s/%s#%d: %w", owner, repo, number, err)
+			return false, errgo.Wrap(err, fmt.Sprintf("list PR files %s/%s#%d", owner, repo, number))
 		}
 		for _, file := range files {
 			if file.GetFilename() == path || file.GetPreviousFilename() == path {

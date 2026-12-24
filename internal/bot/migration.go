@@ -11,6 +11,7 @@ import (
 	"github.com/google/go-github/v93/github"
 	"github.com/rs/zerolog/log"
 
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/migrate"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
@@ -511,7 +512,7 @@ func findOpenMigrationPR(ctx context.Context, rest *github.Client, repo *store.R
 		Head:  repo.Owner + ":" + branch,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list migration pull requests %s/%s: %w", repo.Owner, repo.Name, err)
+		return nil, errgo.Wrap(err, fmt.Sprintf("list migration pull requests %s/%s", repo.Owner, repo.Name))
 	}
 	for _, pr := range prs {
 		if pr.GetHead().GetRef() == branch {
@@ -548,7 +549,7 @@ func createMigrationBranch(ctx context.Context, rest *github.Client, repo *store
 	if lastErr == nil {
 		lastErr = errors.New("no available migration branch name")
 	}
-	return "", permanentMigration(fmt.Errorf("create migration branch: %w", lastErr))
+	return "", permanentMigration(errgo.Wrap(lastErr, "create migration branch"))
 }
 
 func (s *Server) RunMigrationScheduler(ctx context.Context) {

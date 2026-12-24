@@ -8,6 +8,7 @@ import (
 	"github.com/google/go-github/v93/github"
 	"github.com/rs/zerolog/log"
 
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/rules"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
@@ -42,7 +43,7 @@ func upsertCheckRun(ctx context.Context, rest *github.Client, st *store.Store, r
 				return nil
 			}
 			if resp == nil || resp.StatusCode != http.StatusNotFound {
-				return fmt.Errorf("update %s check run %s/%s@%s: %w", name, owner, repo, headSHA, updateErr)
+				return errgo.Wrap(updateErr, fmt.Sprintf("update %s check run %s/%s@%s", name, owner, repo, headSHA))
 			}
 		}
 	}
@@ -54,7 +55,7 @@ func upsertCheckRun(ctx context.Context, rest *github.Client, st *store.Store, r
 		Output:     output,
 	})
 	if err != nil {
-		return fmt.Errorf("create %s check run %s/%s@%s: %w", name, owner, repo, headSHA, err)
+		return errgo.Wrap(err, fmt.Sprintf("create %s check run %s/%s@%s", name, owner, repo, headSHA))
 	}
 	if st != nil && created.GetID() != 0 {
 		if err := st.SaveCheckRunID(ctx, repoFullName, headSHA, name, created.GetID()); err != nil {

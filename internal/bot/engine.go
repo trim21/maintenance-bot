@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/shurcooL/githubv4"
 
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/rules"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
@@ -108,11 +109,11 @@ func (e *Engine) getClients(installationID int64) (*clientPair, error) {
 	}
 	rest, err := e.clients.NewInstallationClient(installationID)
 	if err != nil {
-		return nil, fmt.Errorf("create installation client %d: %w", installationID, err)
+		return nil, errgo.Wrap(err, fmt.Sprintf("create installation client %d", installationID))
 	}
 	v4, err := e.clients.NewInstallationV4Client(installationID)
 	if err != nil {
-		return nil, fmt.Errorf("create installation graphql client %d: %w", installationID, err)
+		return nil, errgo.Wrap(err, fmt.Sprintf("create installation graphql client %d", installationID))
 	}
 	cp := &clientPair{rest: rest, v4: v4}
 	e.clientCache[installationID] = cp
@@ -257,7 +258,7 @@ func (e *Engine) SyncInstallation(ctx context.Context, installationID int64) ([]
 	for {
 		result, resp, err := cp.rest.Apps.ListRepos(ctx, opts)
 		if err != nil {
-			return synced, fmt.Errorf("list installation %d repositories: %w", installationID, err)
+			return synced, errgo.Wrap(err, fmt.Sprintf("list installation %d repositories", installationID))
 		}
 		if result != nil {
 			for _, ghRepo := range result.Repositories {
@@ -347,7 +348,7 @@ func (e *Engine) RefreshDefaultBranch(ctx context.Context, repo *store.Repo) err
 	}
 	branch, _, err := cp.rest.Repositories.GetBranch(ctx, repo.Owner, repo.Name, ref, 0)
 	if err != nil {
-		return fmt.Errorf("get default branch %s/%s %s: %w", repo.Owner, repo.Name, ref, err)
+		return errgo.Wrap(err, fmt.Sprintf("get default branch %s/%s %s", repo.Owner, repo.Name, ref))
 	}
 	sha := branch.GetCommit().GetSHA()
 	if sha == "" || sha == repo.DefaultBranchSHA {
@@ -678,7 +679,7 @@ func (e *Engine) processPR(ctx context.Context, repo *store.Repo, number int, ne
 				log.Warn().Err(err).Str("repo", repo.FullName).Int("pr", number).Msg("direct merge failed")
 				e.updateQueueCheck(ctx, cp.rest, repo, headSHA, "Merge failed", err.Error(), "neutral")
 				if isTransientGitHubError(err) {
-					return fmt.Errorf("direct merge %s/%s#%d: %w", owner, name, number, err)
+					return errgo.Wrap(err, fmt.Sprintf("direct merge %s/%s#%d", owner, name, number))
 				}
 			} else {
 				log.Info().

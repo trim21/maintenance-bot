@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 	"github.com/rs/zerolog/log"
+	"github.com/trim21/errgo"
 	"github.com/trim21/maintenance-bot/internal/store"
 )
 
@@ -266,7 +267,7 @@ func resolveCommitPRNumbers(ctx context.Context, rest *github.Client, repo *stor
 			if isNotFound(err) {
 				return nil, nil
 			}
-			return nil, fmt.Errorf("list pull requests for commit %s/%s@%s: %w", repo.Owner, repo.Name, sha, err)
+			return nil, errgo.Wrap(err, fmt.Sprintf("list pull requests for commit %s/%s@%s", repo.Owner, repo.Name, sha))
 		}
 		for _, pr := range prs {
 			if pr.GetState() != "open" {
