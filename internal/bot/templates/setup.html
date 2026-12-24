@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>maintenance-bot installed</title>
+  <link rel="stylesheet" href="/dashboard/static/style.css">
+</head>
+<body>
+<header>
+  <nav><strong>maintenance-bot</strong></nav>
+  <nav>
+  {{if .DashboardEnabled}}
+    {{if .Login}}
+    <span class="muted">Signed in as <strong>{{.Login}}</strong></span>
+    <a href="/dashboard">Open dashboard</a>
+    <a href="/dashboard/logout">Logout</a>
+    {{else}}
+    <a href="/dashboard/login">Sign in with GitHub</a>
+    {{end}}
+  {{end}}
+  </nav>
+</header>
+<main>
+  <h1>maintenance-bot installed</h1>
+  {{if .InstallationID}}<p>Installation ID: <code>{{.InstallationID}}</code></p>{{end}}
+  <p>maintenance-bot is now managing the repositories you selected. Next steps:</p>
+  <ol class="steps">
+    <li>Add <code>.github/maintenance-bot.yaml</code> to each repository you want to manage.</li>
+    <li>Open a pull request and check the <code>Summary</code>, <code>Configuration</code>, and <code>Merge Queue</code> check runs.</li>
+    {{if .DashboardEnabled}}<li>Sign in to the dashboard with GitHub to review repositories, merge queues, jobs, and PR rule evaluation.</li>{{end}}
+  </ol>
+  <div class="actions">
+    {{if .DashboardEnabled}}
+      {{if .Login}}<a class="button primary" href="/dashboard">Open dashboard</a>{{else}}<a class="button primary" href="/dashboard/login">Sign in to dashboard</a>{{end}}
+    {{end}}
+    <a class="button" href="/">Home</a>
+    <a class="button" href="https://github.com/trim21/maintenance-bot">README</a>
+  </div>
+</main>
+</body>
+</html>
