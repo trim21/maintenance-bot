@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/go-github/v93/github"
+	"github.com/google/go-github/v94/github"
 
 	"github.com/trim21/maintenance-bot/internal/rules"
 )

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/google/go-github/v93/github"
+	"github.com/google/go-github/v94/github"
 	"github.com/rs/zerolog/log"
 
 	"github.com/trim21/maintenance-bot/internal/rules"

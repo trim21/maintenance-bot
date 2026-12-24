@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-github/v93/github"
+	"github.com/google/go-github/v94/github"
 
 	"github.com/trim21/maintenance-bot/internal/rules"
 	"github.com/trim21/maintenance-bot/internal/store"

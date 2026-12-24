@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	entgo.io/ent v0.14.6
-	github.com/google/go-github/v93 v93.0.0
+	github.com/google/go-github/v94 v94.0.0
 	github.com/lib/pq v1.12.3
 	github.com/palantir/go-githubapp v0.50.0
 	github.com/rs/zerolog v1.35.1
@@ -25,6 +25,7 @@ require (
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/go-github/v88 v88.0.0 // indirect
+	github.com/google/go-github/v93 v93.0.0 // indirect
 	github.com/google/go-querystring v1.2.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gregjones/httpcache v0.0.0-20190611155906-901d90724c79 // indirect
